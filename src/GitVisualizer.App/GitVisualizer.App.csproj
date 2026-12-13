@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>GitVisualizer</AssemblyName>
+    <RootNamespace>GitVisualizer.App</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../GitVisualizer.Core/GitVisualizer.Core.csproj" />
+    <ProjectReference Include="../GitVisualizer.Git/GitVisualizer.Git.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GitVisualizer.Tests" />
+  </ItemGroup>
+</Project>

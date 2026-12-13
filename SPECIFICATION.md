@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.12 (Entwurf) |
+| Version | 0.13 (Entwurf) |
 | Datum | 2026-12-13 |
 | Status | Zur Abstimmung, offener Punkt siehe [Abschnitt 13](#13-offene-punkte) |
 
@@ -133,7 +133,7 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 | Mehrere Wurzel-Commits, Merges mit mehr als zwei Eltern | Korrekte Darstellung | MUSS |
 | Keine Leseberechtigung für das Git-Verzeichnis | Meldung mit Erklärung der Ursache | MUSS |
 | Beschädigte Daten oder fehlende Objekte, auch bei Partial Clones | Lesbare Teile werden angezeigt, fehlende Objekte gekennzeichnet | MUSS |
-| Geöffnetes Repository wird gelöscht oder verschoben | Letzter Zustand bleibt sichtbar, mit deutlicher Meldung | MUSS |
+| Geöffnetes Repository wird gelöscht oder verschoben | Letzter Zustand bleibt sichtbar, mit deutlicher Meldung. Unter Windows lässt sich der Ordner nicht umbenennen oder verschieben, solange das Repository geöffnet ist. | MUSS |
 | Shallow Clone | Die abgeschnittene Historie ist als solche gekennzeichnet | SOLL |
 | Bare Repository | Der Bereich „Index / Last Commit“ entfällt | SOLL |
 | Mehrere Worktrees (`git worktree`) | Das gemeinsame Git-Verzeichnis wird mitgelesen und mitüberwacht. `HEAD` anderer Worktrees ist als solcher gekennzeichnet. | SOLL |
@@ -148,7 +148,7 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 - **HIS-2 (MUSS)** Kanten sind Pfeile **vom Kind zum Elternteil**, wie in der Datenstruktur von Git. Bei Merge-Commits ist der erste Elternteil unterscheidbar.
 - **HIS-3 (MUSS)** Der Graph verläuft vertikal mit dem neuesten Commit oben. Die Reihenfolge ist topologisch, Zeitstempel entscheiden nur zwischen gleichwertigen Positionen.
 - **HIS-4 (SOLL)** Umschaltbar auf horizontal mit dem neuesten Commit rechts.
-- **HIS-5 (MUSS)** Das Layout ist deterministisch und stabil: Bei einer Aktualisierung behalten bestehende Commits ihre Spur, soweit die Struktur das zulässt.
+- **HIS-5 (MUSS)** Das Layout ist deterministisch und stabil: Bei einer Aktualisierung behalten bestehende Commits immer ihre Spur. Ein Branch wie `main` kann dadurch in eine andere als die linke Spur geraten. Erst beim erneuten Öffnen wird neu angeordnet.
 - **HIS-6 (SOLL)** Lange lineare Abschnitte ohne Refs können zusammengeklappt werden.
 - **HIS-7 (MUSS)** Bei mehr als 2.000 Commits werden nur die 2.000 neuesten dargestellt, mit einem Hinweis. Die Einschränkung betrifft nur die Darstellung, nicht die Berechnung der Erreichbarkeit.
 
@@ -283,12 +283,13 @@ Referenz: Notebook mit 4 Kernen, 8 GB RAM und SSD, Repository mit 1.000 Commits,
 | Kennzahl | Zielwert |
 |---|---|
 | Programmstart bis zur Bedienbarkeit | höchstens 3 s |
-| Öffnen bis zur vollständigen Historienansicht | höchstens 2 s |
+| Öffnen bis zur Anzeige aller erreichbaren Commits | höchstens 2 s |
 | Änderung im Repository bis zum Beginn der Anzeige | höchstens 1 s |
 | Zoomen und Verschieben | mindestens 30 Bilder pro Sekunde |
 | Arbeitsspeicher | höchstens 500 MB |
 
 - **PER-1 (MUSS)** Einlesen und Layoutberechnung blockieren die Oberfläche nicht.
+- **PER-2 (MUSS)** Beim Öffnen werden zuerst die erreichbaren Commits angezeigt und danach die unerreichbaren nachgeladen. Das Nachladen wird angezeigt und erzeugt keine Ereignisse. Grund: Bei vielen einzelnen Objekten kann das erste Lesen unter Windows mehrere Sekunden dauern, weil der Virenscanner jede Datei prüft.
 
 ### 10.3 Plattformen und Bereitstellung
 
@@ -339,25 +340,26 @@ Die Pfade sind relativ zum Git-Verzeichnis.
 | Zweck | Quelle |
 |---|---|
 | Repository-Format, Upstreams | `config` |
-| `HEAD` und Refs | `HEAD`, `refs/`, `packed-refs` |
+| `HEAD` und Refs | `HEAD`, `refs/`, `packed-refs`, `reftable/` |
 | Commits, Trees, Blobs, Tags | `objects/` (einzelne Objekte und Packfiles) |
 | Index und Konflikte | `index` |
-| Reflog, Stash-Einträge | `logs/` |
+| Reflog, Stash-Einträge | `logs/`, `reftable/` |
 | Laufende Vorgänge | `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `BISECT_LOG` |
 | Worktrees, gemeinsam genutzte Objekte, Shallow Clones | `.git` als Datei, `commondir`, `worktrees/`, `objects/info/alternates`, `shallow` |
 
 - **FMT-1 (MUSS)** Unterstützt werden SHA-1, einzelne Objekte, Packfiles mit Delta-Kompression, einzelne und gepackte Refs sowie der Index in den Versionen 2 bis 4.
-- **FMT-2 (SOLL)** Unterstützt werden auch SHA-256 und das Ref-Format `reftable` (siehe O-1).
-- **FMT-3 (MUSS)** Verwendet ein Repository ein nicht unterstütztes Format, wird es nicht geöffnet. Die Meldung nennt das Format.
+- **FMT-2 (MUSS)** Unterstützt werden auch SHA-256 und das Ref-Format `reftable`. Beide sind für Git 3.0 als Standard für neue Repositories geplant.
+- **FMT-3 (MUSS)** Verwendet ein Repository ein nicht unterstütztes Format, wird es nicht geöffnet. Die Meldung nennt das Format. Ausgenommen ist FMT-6.
 - **FMT-4 (MUSS)** Gleichzeitig laufende Aufräumarbeiten von Git führen nicht zu falschen Ergebnissen. Refs werden zuerst einzeln und danach aus `packed-refs` gelesen. Wird ein Objekt nicht gefunden, wird die Liste der Packfiles neu gelesen und die Suche einmal wiederholt.
 - **FMT-5 (MUSS)** Beschleunigungsdaten wie `commit-graph`, Sperrdateien (`*.lock`) und Ersetzungen unter `refs/replace/` werden ignoriert. Verweise in `config` auf weitere Konfigurationsdateien werden nicht verfolgt.
+- **FMT-6 (MUSS)** Ein geteilter Index (Split Index) wird nicht unterstützt. Das Repository wird trotzdem geöffnet, anstelle des Index erscheint ein Hinweis.
 
 ### 11.3 Risiken
 
 | Risiko | Maßnahme |
 |---|---|
 | Eigener Leser interpretiert Daten falsch | Automatischer Vergleich mit Git (Abschnitt 12.1) |
-| Neue Git-Versionen verwenden andere Formate | Formatprüfung (FMT-3), Aufwand im Prototyp klären (O-1) |
+| Neue Git-Versionen verwenden andere Formate | Formatprüfung (FMT-3), Vergleich mit einer aktuellen Git-Version (Abschnitt 12.1) |
 | Layout springt bei Aktualisierungen oder durch aufgeklappte Objekte | Früher Prototyp mit Merge, Rebase und Objektansicht |
 | Lernende vermissen Änderungen, die noch nicht vorgemerkt sind | Hinweise (IDX-4, LRN-2), Prüfung im Usability-Test |
 
@@ -398,7 +400,7 @@ Git-Befehle werden im Terminal ausgeführt, während die Applikation geöffnet i
 
 | Etappe | Inhalt | Ergebnis |
 |---|---|---|
-| M0 | Prototyp für Leser, Überwachung und Layout mit aufgeklappten Objekten | Größte technische Risiken und O-1 geklärt |
+| M0 | Prototyp für Leser, Überwachung und Layout mit aufgeklappten Objekten | Größte technische Risiken geklärt (abgeschlossen) |
 | M1 | Repository öffnen und wechseln, Historienansicht, Refs, Detailbereich | Statische Anzeige nutzbar |
 | M2 | Überwachung, Ereignisse, Animation, unerreichbare Commits | Live-Demo möglich |
 | M3 | Index und letzter Commit | Weg vom Index in den Commit sichtbar |
@@ -410,4 +412,4 @@ Git-Befehle werden im Terminal ausgeführt, während die Applikation geöffnet i
 
 | ID | Frage | Annahme bis zur Entscheidung |
 |---|---|---|
-| O-1 | Werden `reftable` und SHA-256 in Version 1.0 unterstützt? Beide sind für Git 3.0 als Standard für neue Repositories geplant. | Ja (FMT-2), endgültige Entscheidung nach dem Prototyp M0 |
+| O-2 | Wie wird ein Index mit vielen Dateien in der Objektansicht dargestellt (OBJ-6)? Im Prototyp schiebt er den ausgewählten Commit weit nach unten. | Vorgemerkte Änderungen werden einzeln gezeigt, unveränderte Dateien zusammengefasst. Entscheidung vor M5. |

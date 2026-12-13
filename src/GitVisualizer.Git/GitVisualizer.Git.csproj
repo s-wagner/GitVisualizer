@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../GitVisualizer.Core/GitVisualizer.Core.csproj" />
+  </ItemGroup>
+</Project>

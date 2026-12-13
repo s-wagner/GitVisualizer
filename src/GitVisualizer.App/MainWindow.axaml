@@ -1,0 +1,21 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:GitVisualizer.App"
+        x:Class="GitVisualizer.App.MainWindow"
+        Title="GitVisualizer (prototype)"
+        Width="1200" Height="760" MinWidth="480" MinHeight="320">
+  <DockPanel>
+    <WrapPanel DockPanel.Dock="Top" Margin="8">
+      <Button Name="OpenButton" Content="Open..." Margin="0,0,16,0" />
+      <CheckBox Name="ObjectsBox" Content="Objects" Margin="0,0,16,0" />
+      <CheckBox Name="IndexBox" Content="Index" Margin="0,0,16,0" />
+      <CheckBox Name="DanglingBox" Content="Unreachable objects" Margin="0,0,16,0" />
+      <Button Name="FitButton" Content="Fit to window" Margin="0,0,8,0" />
+      <Button Name="ResetButton" Content="100 %" />
+    </WrapPanel>
+    <Border DockPanel.Dock="Bottom" Padding="8,4" Background="#F6F8FA">
+      <TextBlock Name="StatusText" Text="Open an existing Git repository." TextWrapping="Wrap" />
+    </Border>
+    <local:GraphView x:Name="Graph" />
+  </DockPanel>
+</Window>
