@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.11 (Entwurf) |
+| Version | 0.12 (Entwurf) |
 | Datum | 2026-12-13 |
 | Status | Zur Abstimmung, offener Punkt siehe [Abschnitt 13](#13-offene-punkte) |
 
@@ -55,8 +55,8 @@ Beide Szenarien sind gleichwertig.
 | Begriff | Bedeutung in diesem Dokument |
 |---|---|
 | Git-Verzeichnis | Verzeichnis mit den Daten des Repositories, normalerweise `.git`, bei Bare Repositories das Repository selbst |
-| Ref | Benannter Zeiger: lokaler Branch, Remote-Tracking-Branch, Tag oder Stash-Eintrag |
-| Erreichbar | Objekt, das von einer Ref oder von `HEAD` aus über gespeicherte Verweise gefunden wird |
+| Ref | Benannter Zeiger: lokaler Branch, Remote-Tracking-Branch, Tag, Stash-Eintrag oder sonstige Ref, z. B. für Notizen (`refs/notes/`) |
+| Erreichbar | Objekt, das von einer Ref oder von `HEAD` aus über gespeicherte Verweise gefunden wird. `HEAD` anderer Worktrees zählt dabei mit. |
 | Vorgemerkt (staged) | Inhalt im Index, der vom letzten Commit abweicht. Blobs, auf die nur der Index verweist, gelten als vorgemerkt und nicht als unerreichbar. |
 | Unerreichbar | Vorhandenes Objekt, das weder erreichbar noch vorgemerkt ist, auch wenn der Reflog es noch kennt |
 | Zustand | Abbild aller dargestellten Repository-Daten zu einem Zeitpunkt |
@@ -120,7 +120,7 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 - **REP-1 (MUSS)** Der Pfad kann eingegeben, über einen Ordnerdialog gewählt oder per Drag-and-drop übergeben werden. Liegt er in einem Unterordner eines Repositories, wird dessen Wurzel verwendet.
 - **REP-2 (MUSS)** Nur bestehende Git-Repositories können geöffnet werden. Andernfalls erscheint eine verständliche Fehlermeldung, und ein bereits geöffnetes Repository bleibt angezeigt.
 - **REP-3 (MUSS)** Es ist immer genau ein Repository geöffnet. Der Wechsel erfolgt ohne Neustart mit höchstens zwei Klicks über eine Liste der zuletzt geöffneten Repositories in der Kopfzeile.
-- **REP-4 (MUSS)** Beim Wechsel werden Auswahl und Ereignisliste geleert und die Objektansicht ausgeschaltet. Alle anderen Anzeigeoptionen bleiben erhalten.
+- **REP-4 (MUSS)** Beim Wechsel werden Auswahl und Ereignisliste geleert. Anzeigeoptionen bleiben erhalten, ausgenommen die Objektansicht (OBJ-1).
 - **REP-5 (SOLL)** Die Liste umfasst höchstens 20 Einträge. Nicht mehr vorhandene Repositories sind gekennzeichnet, Einträge können entfernt werden.
 - **REP-6 (SOLL)** Der Pfad kann als Kommandozeilenargument übergeben werden.
 
@@ -136,7 +136,7 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 | Geöffnetes Repository wird gelöscht oder verschoben | Letzter Zustand bleibt sichtbar, mit deutlicher Meldung | MUSS |
 | Shallow Clone | Die abgeschnittene Historie ist als solche gekennzeichnet | SOLL |
 | Bare Repository | Der Bereich „Index / Last Commit“ entfällt | SOLL |
-| Linked Worktree (`.git` ist eine Datei) | Das gemeinsame Git-Verzeichnis wird mitgelesen und mitüberwacht | SOLL |
+| Mehrere Worktrees (`git worktree`) | Das gemeinsame Git-Verzeichnis wird mitgelesen und mitüberwacht. `HEAD` anderer Worktrees ist als solcher gekennzeichnet. | SOLL |
 | Klon mit gemeinsam genutzten Objekten (`alternates`) | Objekte werden auch aus dem verwiesenen Verzeichnis gelesen | SOLL |
 | Submodule | Anzeige als Verweis auf einen externen Commit, kein Abstieg in das Submodul | SOLL |
 
@@ -154,7 +154,7 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 
 ### 5.2 Refs und HEAD
 
-- **REF-1 (MUSS)** Branches, Remote-Tracking-Branches, Tags und `HEAD` sind Beschriftungen mit Pfeil auf ihr Ziel und durch Form oder Symbol unterscheidbar. Mehrere Refs auf demselben Commit sind alle erkennbar.
+- **REF-1 (MUSS)** Refs und `HEAD` sind Beschriftungen mit Pfeil auf ihr Ziel. Ihre Art ist durch Form oder Symbol unterscheidbar. Mehrere Refs auf demselben Commit sind alle erkennbar.
 - **REF-2 (MUSS)** `HEAD` zeigt auf die Branch-Beschriftung, im Zustand „detached“ direkt auf den Commit.
 - **REF-3 (MUSS)** Branch-Farben sind nur eine Lesehilfe. Der Erklärtext stellt klar, dass Commits in Git keinem Branch gehören.
 - **REF-4 (MUSS)** Für Branches mit Upstream wird angezeigt, wie viele Commits sie voraus oder zurück sind, mit dem Hinweis, dass es sich um den zuletzt bekannten Stand des Remotes handelt.
@@ -164,13 +164,13 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 
 ### 5.3 Unerreichbare Commits
 
-- **UNR-1 (MUSS)** Alle unerreichbaren Commits, die im Git-Verzeichnis noch vorhanden sind, werden standardmäßig blass und gestrichelt angezeigt. Das gilt auch nach dem erneuten Öffnen des Repositories und für Commits, die der Reflog nicht mehr kennt. Dafür wird der gesamte Objektspeicher durchsucht. Erst wenn Git einen Commit entfernt, verschwindet er aus der Anzeige.
+- **UNR-1 (MUSS)** Alle unerreichbaren Commits, die im Objektspeicher noch vorhanden sind, werden standardmäßig blass und gestrichelt angezeigt, auch nach dem erneuten Öffnen und unabhängig vom Reflog. Sie verschwinden erst, wenn Git sie entfernt.
 - **UNR-2 (SOLL)** Unerreichbare Commits sind ausblendbar.
 - **UNR-3 (SOLL)** Der Detailbereich zeigt, ob der Reflog den Commit noch kennt und durch welchen Vorgang er unerreichbar wurde, sofern der Reflog das hergibt.
 
 ### 5.4 Detailbereich
 
-- **DET-1 (MUSS)** Für Commits: vollständiger Hash, Nachricht, Autor, Committer, Zeitpunkte, Eltern, Refs und Liste der geänderten Dateien im Vergleich zum ersten Elternteil.
+- **DET-1 (MUSS)** Für Commits: vollständiger Hash, Nachricht, Autor, Committer, Zeitpunkte, Eltern, Refs und Liste der geänderten Dateien mit Art der Änderung im Vergleich zum ersten Elternteil.
 - **DET-2 (MUSS)** Für Refs: vollständiger Name, Art, Ziel und gegebenenfalls Upstream.
 - **DET-3 (MUSS)** Angezeigte Commits und Refs sind anklickbar.
 - **DET-4 (SOLL)** E-Mail-Adressen sind standardmäßig verborgen, damit sie bei Vorführungen nicht sichtbar sind.
@@ -246,7 +246,7 @@ Die Objektansicht ergänzt den Commit-Graphen um die übrigen Teile des internen
 - **OBJ-4 (MUSS)** Standardmäßig erscheinen Objekte nur für den ausgewählten Commit: zunächst sein Wurzel-Tree mit den direkten Einträgen, weitere Trees werden einzeln auf- und zugeklappt.
 - **OBJ-5 (MUSS)** Trees und Blobs stehen seitlich neben dem Commit-Graphen, bei horizontaler Richtung darunter. Commits behalten ihre Spur und Reihenfolge, nur ihre Abstände dürfen wachsen.
 - **OBJ-6 (MUSS)** Der Index ist als eigener Knoten mit Verweisen auf Blobs einblendbar. Damit wird erkennbar, dass `git add` bereits ein Blob erzeugt.
-- **OBJ-7 (MUSS)** Unerreichbare Trees und Blobs sind einblendbar, etwa Blobs aus überschriebenen Vormerkungen. Gehören sie zu keinem angezeigten Commit, stehen sie in einem eigenen, beschrifteten Bereich am Rand.
+- **OBJ-7 (MUSS)** Unerreichbare Objekte, die zu keinem Commit gehören, etwa Blobs aus überschriebenen Vormerkungen, sind in einem eigenen, beschrifteten Bereich am Rand einblendbar.
 - **OBJ-8 (MUSS)** Der Detailbereich zeigt Typ, Größe, vollständigen Hash und lesbaren Inhalt. Textinhalte werden bis 100 KB angezeigt, Binärinhalte nur mit ihrer Größe.
 - **OBJ-9 (SOLL)** Commits können angeheftet werden, damit die Objekte mehrerer Commits gleichzeitig sichtbar bleiben. Bei zwei angehefteten Commits werden gemeinsame und neue Objekte unterschiedlich hervorgehoben.
 - **OBJ-10 (SOLL)** Bei insgesamt bis zu 300 Objekten können die Objekte aller Commits auf einmal aufgeklappt werden.
@@ -269,11 +269,11 @@ Alle Texte funktionieren ohne Internetverbindung.
 
 ### 10.1 Lesezugriff, Sicherheit und Datenschutz
 
-- **SEC-1 (MUSS)** Die Applikation schreibt weder in das Git-Verzeichnis noch in das Working Directory noch in eine Git-Konfiguration. Einen Export (UI-6) in das geöffnete Repository führt sie nur nach einer Warnung aus.
+- **SEC-1 (MUSS)** Die Applikation schreibt weder in das Git-Verzeichnis noch in das Working Directory noch in eine Git-Konfiguration. Ein Export (UI-6) in das geöffnete Repository wird abgelehnt.
 - **SEC-2 (MUSS)** Sie startet weder Git noch im Repository konfigurierte Programme wie Hooks oder Filter.
 - **SEC-3 (MUSS)** Dateien im Git-Verzeichnis werden nur kurz und ohne Sperre geöffnet, sodass Git sie jederzeit ersetzen oder löschen kann.
 - **SEC-4 (MUSS)** Es gibt keine Verbindungen zu Remotes oder Online-Diensten, also auch keine Telemetrie und keine Suche nach Updates.
-- **SEC-5 (MUSS)** Daten im Repository gelten als nicht vertrauenswürdig. Sie werden nur als Text angezeigt. Fehlerhafte Dateien führen weder zum Absturz noch zu unbegrenztem Speicherverbrauch. Ref-Namen können nicht auf Dateien außerhalb des Git-Verzeichnisses verweisen.
+- **SEC-5 (MUSS)** Daten im Repository gelten als nicht vertrauenswürdig. Sie werden nur als Text angezeigt. Fehlerhafte Dateien und ungültige Zeichen führen weder zum Absturz noch zu unbegrenztem Speicherverbrauch. Ref-Namen können nicht auf Dateien außerhalb des Git-Verzeichnisses verweisen.
 - **SEC-6 (MUSS)** Die Applikation schreibt keine Protokolldateien. Fehlermeldungen können in die Zwischenablage kopiert werden.
 
 ### 10.2 Leistung
@@ -344,14 +344,13 @@ Die Pfade sind relativ zum Git-Verzeichnis.
 | Index und Konflikte | `index` |
 | Reflog, Stash-Einträge | `logs/` |
 | Laufende Vorgänge | `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `BISECT_LOG` |
-| Linked Worktrees, gemeinsam genutzte Objekte, Shallow Clones | `.git` als Datei, `commondir`, `objects/info/alternates`, `shallow` |
+| Worktrees, gemeinsam genutzte Objekte, Shallow Clones | `.git` als Datei, `commondir`, `worktrees/`, `objects/info/alternates`, `shallow` |
 
 - **FMT-1 (MUSS)** Unterstützt werden SHA-1, einzelne Objekte, Packfiles mit Delta-Kompression, einzelne und gepackte Refs sowie der Index in den Versionen 2 bis 4.
 - **FMT-2 (SOLL)** Unterstützt werden auch SHA-256 und das Ref-Format `reftable` (siehe O-1).
 - **FMT-3 (MUSS)** Verwendet ein Repository ein nicht unterstütztes Format, wird es nicht geöffnet. Die Meldung nennt das Format.
 - **FMT-4 (MUSS)** Gleichzeitig laufende Aufräumarbeiten von Git führen nicht zu falschen Ergebnissen. Refs werden zuerst einzeln und danach aus `packed-refs` gelesen. Wird ein Objekt nicht gefunden, wird die Liste der Packfiles neu gelesen und die Suche einmal wiederholt.
 - **FMT-5 (MUSS)** Beschleunigungsdaten wie `commit-graph`, Sperrdateien (`*.lock`) und Ersetzungen unter `refs/replace/` werden ignoriert. Verweise in `config` auf weitere Konfigurationsdateien werden nicht verfolgt.
-- **FMT-6 (MUSS)** Ungültige UTF-8-Zeichen in Pfaden und Nachrichten führen nicht zum Abbruch.
 
 ### 11.3 Risiken
 
@@ -368,7 +367,7 @@ Die Pfade sind relativ zum Git-Verzeichnis.
 
 - **Modultests** für Leser, Zustandsvergleich, Ereignisse und Layout, auch mit beschädigten Daten.
 - **Vergleich mit Git:** Per Skript werden Repositories mit Git 2.30 und einer aktuellen Version erzeugt. Die Ergebnisse des Lesers müssen mit denen der Git-Kommandozeile übereinstimmen, ausgenommen Umbenennungen (IDX-3). Die Tests laufen auf allen drei Plattformen in der CI. Nur dafür wird Git benötigt.
-- **Test des Lesezugriffs:** Inhalte und Änderungszeitpunkte des gesamten Repositories sind vor und nach der Nutzung aller Funktionen identisch. Ein Export erfolgt dabei an einen Ort außerhalb des Repositories.
+- **Test des Lesezugriffs:** Inhalte und Änderungszeitpunkte des gesamten Repositories sind vor und nach der Nutzung aller Funktionen identisch.
 - **Usability-Test** mit mindestens fünf Personen ohne Git-Erfahrung vor Version 1.0.
 
 ### 12.2 Abnahmeszenarien
