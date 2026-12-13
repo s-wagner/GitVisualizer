@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.10 (Entwurf) |
+| Version | 0.11 (Entwurf) |
 | Datum | 2026-12-13 |
 | Status | Zur Abstimmung, offener Punkt siehe [Abschnitt 13](#13-offene-punkte) |
 
@@ -164,8 +164,8 @@ Die Skizze legt die Bereiche fest, nicht die endgültige Gestaltung.
 
 ### 5.3 Unerreichbare Commits
 
-- **UNR-1 (MUSS)** Unerreichbare Commits können eingeblendet werden. Sie erscheinen blass und gestrichelt.
-- **UNR-2 (MUSS)** Wird ein Commit unerreichbar, während das Repository geöffnet ist, bleibt er auch bei ausgeschalteter Anzeige sichtbar, bis Git ihn entfernt oder das Repository geschlossen wird.
+- **UNR-1 (MUSS)** Alle unerreichbaren Commits, die im Git-Verzeichnis noch vorhanden sind, werden standardmäßig blass und gestrichelt angezeigt. Das gilt auch nach dem erneuten Öffnen des Repositories und für Commits, die der Reflog nicht mehr kennt. Dafür wird der gesamte Objektspeicher durchsucht. Erst wenn Git einen Commit entfernt, verschwindet er aus der Anzeige.
+- **UNR-2 (SOLL)** Unerreichbare Commits sind ausblendbar.
 - **UNR-3 (SOLL)** Der Detailbereich zeigt, ob der Reflog den Commit noch kennt und durch welchen Vorgang er unerreichbar wurde, sofern der Reflog das hergibt.
 
 ### 5.4 Detailbereich
@@ -385,12 +385,12 @@ Git-Befehle werden im Terminal ausgeführt, während die Applikation geöffnet i
 | A6 | Merge mit Konflikt | Laufender Merge und Konfliktdateien sichtbar, danach aufgelöst |
 | A7 | `git commit --amend` | Neuer Commit, alter Commit wird als unerreichbar dargestellt |
 | A8 | `git rebase main` | Neue Commits mit neuen Hashes, alte Commits bleiben blass sichtbar |
-| A9 | `git reset --hard HEAD~2` | Branch springt zurück, zwei Commits werden unerreichbar |
+| A9 | `git reset --hard HEAD~2`, danach das Repository erneut öffnen | Branch springt zurück, zwei Commits werden unerreichbar und sind auch nach dem erneuten Öffnen sichtbar |
 | A10 | `git switch --detach <hash>` | `HEAD` zeigt direkt auf den Commit, Erklärung verfügbar |
 | A11 | `git fetch` | `origin/main` bewegt sich, `main` nicht, Rückstand wird angezeigt |
 | A12 | Datei vormerken, ändern, erneut vormerken | Objektansicht mit eingeblendetem Index und unerreichbaren Objekten zeigt zwei Blobs: auf den neuen verweist der Index, der alte ist unerreichbar |
 | A13 | Zwei Dateien mit gleichem Inhalt committen | Objektansicht zeigt ein Blob mit zwei eingehenden, unterschiedlich benannten Kanten |
-| A14 | `git gc` | Läuft ohne Fehler durch, die Darstellung bleibt korrekt |
+| A14 | `git gc`, danach `git reflog expire --expire=now --all` und `git gc --prune=now` | Läuft ohne Fehler durch. Nach dem ersten Befehl bleibt die Darstellung gleich, am Ende sind die unerreichbaren Commits verschwunden. |
 | A15 | Über die Liste zu einem zweiten Repository wechseln, dort committen | Nur das zweite Repository wird angezeigt und aktualisiert, Änderungen im ersten haben keine Wirkung |
 | A16 | Repository auf einem Rechner ohne Git öffnen | Vollständige Anzeige |
 | A17 | Repository mit unbekannter Formaterweiterung öffnen | Meldung nach FMT-3 |
