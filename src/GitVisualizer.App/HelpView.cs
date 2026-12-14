@@ -120,6 +120,11 @@ public sealed class HelpView : UserControl
                 Children = { new TextBlock { Text = keys, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap }, text }
             });
         }
+        AddCaption("About");
+        _panel.Children.Add(new SelectableTextBlock
+        {
+            Text = $"GitVisualizer {typeof(HelpView).Assembly.GetName().Version!.ToString(3)}\nFree software under the MIT license", TextWrapping = TextWrapping.Wrap
+        });
     }
 
     private void AddGlossary()

@@ -1,0 +1,139 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      OLD_GIT: 2.30.9
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # The reader has to understand repositories of the oldest supported version as well.
+      - name: Restore old Git
+        if: runner.os == 'Linux'
+        id: old-git
+        uses: actions/cache@v6
+        with:
+          path: ~/old-git
+          key: git-${{ env.OLD_GIT }}-${{ matrix.os }}
+      - name: Build old Git
+        if: runner.os == 'Linux' && steps.old-git.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev
+          curl -fsSL "https://www.kernel.org/pub/software/scm/git/git-$OLD_GIT.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          options="prefix=$HOME/old-git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1"
+          make -C "$RUNNER_TEMP/git-$OLD_GIT" -j"$(nproc)" $options all
+          make -C "$RUNNER_TEMP/git-$OLD_GIT" $options install
+      - name: Use old and current Git
+        if: runner.os == 'Linux'
+        run: echo "GITVISUALIZER_TEST_GIT=git:$HOME/old-git/bin/git" >> "$GITHUB_ENV"
+
+      - run: git --version
+      - run: dotnet build GitVisualizer.slnx -c Release
+      - name: Test
+        shell: bash
+        env:
+          GITVISUALIZER_TEST_PICTURES: ${{ runner.temp }}/pictures
+        run: |
+          mkdir -p "$GITVISUALIZER_TEST_PICTURES"
+          dotnet tests/GitVisualizer.Tests/bin/Release/net10.0/GitVisualizer.Tests.dll
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ runner.os }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, runtime: win-x64, test: true }
+          - { os: windows-latest, runtime: win-arm64, test: false }
+          - { os: ubuntu-22.04, runtime: linux-x64, test: true }
+          - { os: macos-latest, runtime: osx-arm64, test: true }
+          - { os: macos-latest, runtime: osx-x64, test: false }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Compare version with tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(dotnet msbuild src/GitVisualizer.App/GitVisualizer.App.csproj -getProperty:Version)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "The version in Directory.Build.props is $version."; exit 1; fi
+      - name: Pack
+        shell: pwsh
+        run: ./packaging/pack.ps1 -Runtime ${{ matrix.runtime }}
+      - name: Install virtual display
+        if: matrix.test && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Start the program
+        if: matrix.test
+        shell: pwsh
+        run: |
+          $archive = (Get-ChildItem artifacts -File).FullName
+          if ($IsLinux) { xvfb-run -a pwsh ./packaging/smoke-test.ps1 $archive . } else { ./packaging/smoke-test.ps1 $archive . }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.runtime }}
+          path: artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '*-*64'
+          merge-multiple: true
+          path: archives
+      - name: Create checksums
+        working-directory: archives
+        run: sha256sum * | tee SHA256SUMS.txt
+      # A person checks the draft and publishes it.
+      - name: Create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" archives/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "GitVisualizer ${GITHUB_REF_NAME#v}"

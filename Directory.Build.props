@@ -5,5 +5,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <Version>0.9.0</Version>
+    <Authors>Stefan Wagner</Authors>
+    <Product>GitVisualizer</Product>
+    <Copyright>Copyright (c) 2026 Stefan Wagner</Copyright>
+    <!-- The names of files and lines in an error message also help without separate symbol files. -->
+    <DebugType>embedded</DebugType>
+    <!-- The folder on the computer of the developer is nobody's business. -->
+    <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildThisFileDirectory)=/</PathMap>
   </PropertyGroup>
 </Project>

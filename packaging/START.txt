@@ -1,0 +1,26 @@
+GitVisualizer
+
+Nothing has to be installed. Unpack the whole archive into any folder, start
+GitVisualizer and open the folder of a Git repository.
+
+The program is not signed with a paid certificate, so Windows and macOS warn
+you when you start it for the first time.
+
+Windows
+  Start GitVisualizer.exe. If "Windows protected your PC" appears, choose
+  "More info" and then "Run anyway".
+
+macOS
+  Open GitVisualizer. macOS refuses to start it. Close the message, open
+  System Settings > Privacy & Security, scroll down and choose "Open Anyway".
+  Alternatively run this command in the folder of the program:
+      xattr -dr com.apple.quarantine GitVisualizer.app
+
+Linux
+  Run ./GitVisualizer. It needs X11 or XWayland and the library fontconfig,
+  which desktop systems contain anyway.
+
+To remove the program, delete its folder and the folder .gitvisualizer in your
+home directory, which contains the settings.
+
+https://github.com/s-wagner/GitVisualizer

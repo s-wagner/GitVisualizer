@@ -2,7 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="using:GitVisualizer.App"
         x:Class="GitVisualizer.App.MainWindow"
-        Title="GitVisualizer"
+        Title="GitVisualizer" Icon="/Assets/icon.png"
         Width="1200" Height="760" MinWidth="480" MinHeight="320"
         Background="{x:Static local:Palette.Background}"
         DragDrop.AllowDrop="True">

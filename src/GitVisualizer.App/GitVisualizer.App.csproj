@@ -3,7 +3,13 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>GitVisualizer</AssemblyName>
     <RootNamespace>GitVisualizer.App</RootNamespace>
+    <AssemblyTitle>GitVisualizer</AssemblyTitle>
+    <ApplicationIcon>Assets/icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets/icon.png" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />

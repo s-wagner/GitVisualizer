@@ -211,7 +211,7 @@ internal sealed class ReftableRefStore(RepositoryLocation location) : IRefStore
             // Later tables override earlier ones.
             foreach (var name in names)
             {
-                if (Path.GetFileName(name) != name) throw new CorruptDataException("tables.list contains an invalid name.");
+                if (Path.GetFileName(name) != name || name.Contains('\0')) throw new CorruptDataException("tables.list contains an invalid name.");
                 if (GitFiles.TryReadAllBytes(Path.Combine(directory, name)) is not { } bytes)
                 {
                     // Git has merged the tables in the meantime.

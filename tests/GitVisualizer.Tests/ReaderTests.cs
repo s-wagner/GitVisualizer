@@ -314,6 +314,22 @@ public class ReaderTests
         Assert.Contains("futureformat", exception.Message);
     }
 
+    /// <summary>The operating system does not accept every name, and none may lead out of the directory.</summary>
+    [Theory]
+    [InlineData("a\0b.ref")]
+    [InlineData("../HEAD")]
+    [InlineData("..")]
+    public void InvalidNamesOfTablesAreReported(string name)
+    {
+        var git = GitExecutable.All.FirstOrDefault(git => git.SupportsReftable);
+        Assert.SkipWhen(git is null, "This version of Git does not support reftable.");
+        using var repository = TestRepository.Create(git, "sha1", "reftable");
+        repository.Commit("One");
+        File.WriteAllText(Path.Combine(repository.Root, ".git", "reftable", "tables.list"), name + "\n");
+        var exception = Assert.Throws<RepositoryException>(() => GitRepositoryReader.Open(repository.Root).ReadState());
+        Assert.StartsWith("The repository cannot be read", exception.Message);
+    }
+
     [Theory, MemberData(nameof(Formats))]
     public void ReadingDoesNotChangeTheRepository(GitExecutable git, string objectFormat, string refFormat)
     {
