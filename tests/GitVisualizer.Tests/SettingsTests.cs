@@ -16,7 +16,7 @@ public sealed class SettingsTests : IDisposable
         var settings = new AppSettings
         {
             RecentRepositories = ["/a/ümläut", "/b"],
-            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEmail = true, HiddenRefs = [RefKind.Tag, RefKind.Other] }
+            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEvents = false, ShowEmail = true, Animation = AnimationSpeed.Slow, HiddenRefs = [RefKind.Tag, RefKind.Other] }
         };
         Assert.Null(new SettingsStore(StoreDirectory).Save(settings));
         var loaded = new SettingsStore(StoreDirectory).Load();
@@ -33,6 +33,8 @@ public sealed class SettingsTests : IDisposable
     [InlineData("null")]
     [InlineData("{\"view\": {\"horizontal\": true, \"horizontal\": false}}")]
     [InlineData("{\"recentRepositories\": 5, \"view\": \"text\"}")]
+    [InlineData("{\"view\": {\"animation\": \"1\"}}")]
+    [InlineData("{\"view\": {\"animation\": 1}}")]
     [InlineData("{\"recentRepositories\": [1, null, \"\", {}], \"view\": {\"showUnreachable\": \"no\", \"hiddenRefs\": [\"Unknown\", 3, \"1\"]}}")]
     public void InvalidValuesAreReplaced(string content)
     {
@@ -41,6 +43,7 @@ public sealed class SettingsTests : IDisposable
         var settings = new SettingsStore(StoreDirectory).Load();
         Assert.Empty(settings.RecentRepositories);
         Assert.Empty(settings.View.HiddenRefs);
+        Assert.Equal(AnimationSpeed.Normal, settings.View.Animation);
         Assert.True(settings.View.ShowUnreachable);
     }
 

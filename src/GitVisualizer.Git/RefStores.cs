@@ -18,8 +18,8 @@ internal interface IRefStore
     /// <summary>Stash entries, the newest first.</summary>
     List<ObjectId> ReadStashes();
 
-    /// <summary>Ids of objects that refs pointed to at some time. They do not have to exist any more.</summary>
-    HashSet<ObjectId> ReadLoggedIds();
+    /// <summary>The complete reflog. The objects do not have to exist any more.</summary>
+    List<LogEntry> ReadLog();
 }
 
 /// <summary>Refs stored in single files and in packed-refs.</summary>
@@ -29,6 +29,9 @@ internal sealed class FileRefStore(RepositoryLocation location) : IRefStore
 
     /// <summary>These refs belong to a single worktree, all others are shared.</summary>
     private static readonly string[] WorktreeRefs = ["refs/bisect/", "refs/worktree/", "refs/rewritten/"];
+
+    // The logs are read every few seconds although they rarely change.
+    private readonly Dictionary<string, (long Length, DateTime Time, List<LogEntry> Entries)> _logs = [];
 
     public Dictionary<string, StoredRef> ReadRefs(ICollection<string> problems)
     {
@@ -52,39 +55,55 @@ internal sealed class FileRefStore(RepositoryLocation location) : IRefStore
 
     public List<ObjectId> ReadStashes()
     {
-        var result = ReadLog(Path.Combine(location.CommonDirectory, "logs", "refs", "stash")).ToList();
+        var result = ReadLog(new FileInfo(Path.Combine(location.CommonDirectory, "logs", "refs", "stash")), "refs/stash")
+            .Select(entry => entry.New).OfType<ObjectId>().ToList();
         result.Reverse();
         return result;
     }
 
-    public HashSet<ObjectId> ReadLoggedIds()
+    public List<LogEntry> ReadLog()
     {
-        var result = new HashSet<ObjectId>();
-        var directories = new Stack<string>([Path.Combine(location.CommonDirectory, "logs"), Path.Combine(location.GitDirectory, "logs")]);
+        var result = new List<LogEntry>();
+        foreach (var (gitDirectory, prefix) in location.ListWorktrees())
+            result.AddRange(ReadLog(new FileInfo(Path.Combine(gitDirectory, "logs", "HEAD")), prefix + "HEAD"));
+        var directories = new Stack<(string Path, string Prefix)>([(Path.Combine(location.CommonDirectory, "logs", "refs"), "refs/")]);
+        if (location.IsLinkedWorktree) directories.Push((Path.Combine(location.GitDirectory, "logs", "refs"), "refs/"));
         while (directories.TryPop(out var directory))
         {
-            foreach (var entry in GitFiles.List(directory))
+            foreach (var entry in GitFiles.List(directory.Path))
             {
                 // A link could lead out of the repository or back to a parent directory.
                 if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (entry is DirectoryInfo) directories.Push(entry.FullName);
-                else result.UnionWith(ReadLog(entry.FullName));
+                var name = directory.Prefix + entry.Name;
+                if (entry is FileInfo file) result.AddRange(ReadLog(file, name));
+                else directories.Push((entry.FullName, name + "/"));
             }
         }
         return result;
     }
 
-    /// <returns>The new id of every entry, the oldest first.</returns>
-    private static IEnumerable<ObjectId> ReadLog(string path)
+    private List<LogEntry> ReadLog(FileInfo file, string refName)
     {
-        var text = GitFiles.TryReadAllBytes(path) is { } bytes ? Encoding.UTF8.GetString(bytes) : "";
-        foreach (var line in text.Split('\n'))
+        if (!file.Exists) return [];
+        // Both are determined before reading, so a later change leads to reading again.
+        var (length, time) = (file.Length, file.LastWriteTimeUtc);
+        if (_logs.TryGetValue(file.FullName, out var known) && known.Length == length && known.Time == time) return known.Entries;
+
+        var entries = new List<LogEntry>();
+        if (GitFiles.TryReadAllBytes(file.FullName) is not { } bytes) return entries;
+        foreach (var line in Encoding.UTF8.GetString(bytes).Split('\n'))
         {
             // Format: old-id new-id name <email> seconds offset TAB message
-            var start = line.IndexOf(' ') + 1;
-            var end = line.IndexOf(' ', start);
-            if (end > 0 && ObjectId.TryParse(line.AsSpan(start..end), out var id)) yield return id;
+            var first = line.IndexOf(' ');
+            var second = line.IndexOf(' ', first + 1);
+            if (first < 0 || second < 0
+                || !ObjectId.TryParse(line.AsSpan(0, first), out var oldId) || !ObjectId.TryParse(line.AsSpan((first + 1)..second), out var newId)) continue;
+            var tab = line.IndexOf('\t');
+            var signature = ObjectParser.ParseSignature(tab < 0 ? line[second..] : line[second..Math.Max(second, tab)]);
+            entries.Add(new LogEntry(refName, oldId.IsZero ? null : oldId, newId.IsZero ? null : newId, signature.When, tab < 0 ? "" : line[(tab + 1)..]));
         }
+        _logs[file.FullName] = (length, time, entries);
+        return entries;
     }
 
     private static bool IsWorktreeRef(string name) => WorktreeRefs.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
@@ -137,9 +156,14 @@ internal sealed class ReftableRefStore(RepositoryLocation location) : IRefStore
 {
     private const int MaxAttempts = 5;
 
+    private sealed record Stack(string List, Dictionary<string, StoredRef> Refs, Dictionary<(string RefName, ulong UpdateIndex), LogEntry> Logs);
+
+    // Tables never change, so the result is valid as long as the list names the same ones.
+    private readonly Dictionary<string, Stack> _stacks = [];
+
     public Dictionary<string, StoredRef> ReadRefs(ICollection<string> problems)
     {
-        var refs = ReadStack(location.CommonDirectory).Refs;
+        var refs = new Dictionary<string, StoredRef>(ReadStack(location.CommonDirectory).Refs);
         if (!location.IsLinkedWorktree) return refs;
 
         // HEAD and similar names of the main worktree do not matter here.
@@ -154,26 +178,35 @@ internal sealed class ReftableRefStore(RepositoryLocation location) : IRefStore
         ReadStack(location.CommonDirectory).Logs
             .Where(log => log.Key.RefName == "refs/stash")
             .OrderByDescending(log => log.Key.UpdateIndex)
-            .Select(log => log.Value)
+            .Select(log => log.Value.New).OfType<ObjectId>()
             .ToList();
 
-    public HashSet<ObjectId> ReadLoggedIds()
+    public List<LogEntry> ReadLog()
     {
-        var result = ReadStack(location.CommonDirectory).Logs.Values.ToHashSet();
-        if (location.IsLinkedWorktree) result.UnionWith(ReadStack(location.GitDirectory).Logs.Values);
+        var result = new List<LogEntry>();
+        foreach (var (gitDirectory, prefix) in location.ListWorktrees())
+        {
+            var isCommon = gitDirectory == location.CommonDirectory;
+            result.AddRange(ReadStack(gitDirectory).Logs
+                // Of other worktrees only HEAD matters.
+                .Where(log => log.Key.RefName == "HEAD" || prefix.Length == 0 || isCommon && log.Key.RefName.StartsWith("refs/", StringComparison.Ordinal))
+                .OrderBy(log => log.Key.UpdateIndex)
+                .Select(log => log.Key.RefName == "HEAD" ? log.Value with { RefName = prefix + "HEAD" } : log.Value));
+        }
         return result;
     }
 
-    private static (Dictionary<string, StoredRef> Refs, Dictionary<(string RefName, ulong UpdateIndex), ObjectId> Logs)
-        ReadStack(string gitDirectory)
+    /// <summary>The result is kept and must not be changed.</summary>
+    private Stack ReadStack(string gitDirectory)
     {
         var directory = Path.Combine(gitDirectory, "reftable");
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
+            var list = GitFiles.TryReadText(Path.Combine(directory, "tables.list")) ?? "";
+            if (_stacks.TryGetValue(gitDirectory, out var known) && known.List == list) return known;
             var refs = new Dictionary<string, StoredRef>();
-            var logs = new Dictionary<(string, ulong), ObjectId>();
-            var names = (GitFiles.TryReadText(Path.Combine(directory, "tables.list")) ?? "")
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var logs = new Dictionary<(string, ulong), LogEntry>();
+            var names = list.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var complete = true;
             // Later tables override earlier ones.
             foreach (var name in names)
@@ -187,7 +220,7 @@ internal sealed class ReftableRefStore(RepositoryLocation location) : IRefStore
                 }
                 new Reftable(bytes).AddTo(refs, logs);
             }
-            if (complete) return (refs, logs);
+            if (complete) return _stacks[gitDirectory] = new Stack(list, refs, logs);
         }
         throw new IOException("The refs are changing too fast.");
     }

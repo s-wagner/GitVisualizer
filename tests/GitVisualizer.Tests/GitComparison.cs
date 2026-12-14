@@ -24,6 +24,7 @@ internal static class GitComparison
         CompareTracking(repository, state);
         CompareChanges(repository, reader, state);
         CompareReachableState(repository, state);
+        CompareLog(repository, state);
         return state;
     }
 
@@ -156,6 +157,19 @@ internal static class GitComparison
         // After the reflog has expired, only the latest entry is left.
         if (stashes.Length == 0 && state.Stashes.Length > 0) stashes = [repository.Git("rev-parse", "refs/stash")];
         Assert.Equal(stashes, state.Stashes.Select(id => id.ToString()));
+    }
+
+    private static void CompareLog(TestRepository repository, RepositoryState state)
+    {
+        // Git lists the newest entry first.
+        foreach (var name in state.Refs.Where(r => r is { Target: not null, SymbolicTarget: null }).Select(r => r.Name).Take(8).Append("HEAD"))
+        {
+            var entries = state.Log.Where(entry => entry.RefName == name).Reverse().ToList();
+            if (entries.Count == 0 || entries[0].New is not { } last || !state.Commits.ContainsKey(last)) continue;
+            var expected = Lines(repository.Git("log", "-g", "--format=%H %gd %gs", "--date=unix", name, "--"));
+            Assert.Equal(expected.Select(line => line[..line.IndexOf(' ')] + line[line.IndexOf("@{", StringComparison.Ordinal)..].TrimEnd()),
+                entries.Where(entry => entry.New is not null).Select(entry => $"{entry.New}@{{{entry.When.ToUnixTimeSeconds()}}} {entry.Message}".TrimEnd()));
+        }
     }
 
     private static void CompareTrees(TestRepository repository, GitRepositoryReader reader, Dictionary<string, string> objects)

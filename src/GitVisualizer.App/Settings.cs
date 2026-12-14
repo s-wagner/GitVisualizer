@@ -5,6 +5,8 @@ using GitVisualizer.Core;
 
 namespace GitVisualizer.App;
 
+public enum AnimationSpeed { Off, Slow, Normal, Fast }
+
 /// <summary>Display options that are kept when another repository is opened.</summary>
 public sealed record ViewOptions
 {
@@ -12,7 +14,9 @@ public sealed record ViewOptions
     public bool CollapseSections { get; init; }
     public bool ShowUnreachable { get; init; } = true;
     public bool ShowDetails { get; init; } = true;
+    public bool ShowEvents { get; init; } = true;
     public bool ShowEmail { get; init; }
+    public AnimationSpeed Animation { get; init; } = AnimationSpeed.Normal;
     public ImmutableHashSet<RefKind> HiddenRefs { get; init; } = [];
 }
 
@@ -65,7 +69,10 @@ public sealed class SettingsStore(string directory)
                 CollapseSections = GetBool(view, "collapseSections", defaults.CollapseSections),
                 ShowUnreachable = GetBool(view, "showUnreachable", defaults.ShowUnreachable),
                 ShowDetails = GetBool(view, "showDetails", defaults.ShowDetails),
+                ShowEvents = GetBool(view, "showEvents", defaults.ShowEvents),
                 ShowEmail = GetBool(view, "showEmail", defaults.ShowEmail),
+                Animation = GetString(Get<JsonValue>(view, "animation")) is { } name && Enum.IsDefined(typeof(AnimationSpeed), name)
+                    ? Enum.Parse<AnimationSpeed>(name) : defaults.Animation,
                 HiddenRefs = [.. GetStrings(view, "hiddenRefs").Where(name => Enum.IsDefined(typeof(RefKind), name)).Select(Enum.Parse<RefKind>)]
             }
         };
@@ -86,9 +93,10 @@ public sealed class SettingsStore(string directory)
     private static bool GetBool(JsonObject? parent, string name, bool defaultValue) =>
         Get<JsonValue>(parent, name) is { } value && value.TryGetValue<bool>(out var result) ? result : defaultValue;
 
+    private static string? GetString(JsonValue? value) => value is not null && value.TryGetValue<string>(out var text) ? text : null;
+
     private static IEnumerable<string> GetStrings(JsonObject? parent, string name) =>
-        (Get<JsonArray>(parent, name) ?? []).OfType<JsonValue>()
-            .Select(value => value.TryGetValue<string>(out var text) ? text : null).Where(text => !string.IsNullOrWhiteSpace(text)).OfType<string>();
+        (Get<JsonArray>(parent, name) ?? []).OfType<JsonValue>().Select(GetString).Where(text => !string.IsNullOrWhiteSpace(text)).OfType<string>();
 
     /// <returns>The reason if saving is not possible, otherwise null.</returns>
     public string? Save(AppSettings settings)
@@ -102,7 +110,9 @@ public sealed class SettingsStore(string directory)
                 ["collapseSections"] = settings.View.CollapseSections,
                 ["showUnreachable"] = settings.View.ShowUnreachable,
                 ["showDetails"] = settings.View.ShowDetails,
+                ["showEvents"] = settings.View.ShowEvents,
                 ["showEmail"] = settings.View.ShowEmail,
+                ["animation"] = settings.View.Animation.ToString(),
                 ["hiddenRefs"] = new JsonArray([.. settings.View.HiddenRefs.Order().Select(kind => (JsonNode)kind.ToString())])
             }
         };

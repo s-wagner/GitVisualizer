@@ -236,6 +236,111 @@ public class WindowTests(ITestOutputHelper output)
         });
     }
 
+    private sealed class ManualTime : TimeProvider
+    {
+        public TimeSpan Elapsed { get; set; } = TimeSpan.FromHours(1);
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Elapsed.Ticks;
+    }
+
+    [Fact]
+    public async Task ShowsEventsWithAnimation()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        for (var i = 1; i <= 5; i++) repository.Commit($"Commit {i}");
+        repository.Git("branch", "feature", "HEAD~2");
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow { Width = 1200, Height = 640 };
+            window.Show();
+            var graph = GetGraph(window);
+            var events = window.FindControl<EventsView>("Events")!;
+            var time = new ManualTime();
+            graph.Time = time;
+            graph.PrefersReducedMotion = () => false;
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("5 commits, 0 unreachable"));
+            Assert.Empty(events.Events);
+            Assert.False(graph.IsInTransition);
+            TakePicture(window, "20-no-events");
+
+            // At the beginning everything looks as before, at the end like without an animation.
+            repository.Commit("Commit 6");
+            await WaitUntilAsync(() => events.Events.Length == 1);
+            Assert.StartsWith("New commit", events.Events[0].Text);
+            Assert.True(graph.IsInTransition);
+            TakePicture(window, "21-commit-start");
+            time.Elapsed += TimeSpan.FromMilliseconds(350);
+            var middle = TakePicture(window, "22-commit-middle");
+            time.Elapsed += TimeSpan.FromMilliseconds(350);
+            TakePicture(window, "23-commit-marked");
+            Assert.True(graph.IsInTransition);
+            time.Elapsed += TimeSpan.FromMilliseconds(1500);
+            Assert.False(graph.IsInTransition);
+            Assert.NotEqual(middle, TakePicture(window, "24-commit-end"));
+
+            // A new state ends the running animation and starts the next one from there.
+            repository.Git("reset", "-q", "--hard", "HEAD~2");
+            await WaitUntilAsync(() => events.Events[0].Text.Contains("2 commits became unreachable"));
+            time.Elapsed += TimeSpan.FromMilliseconds(350);
+            TakePicture(window, "25-reset-middle");
+            repository.Git("switch", "-q", "feature");
+            await WaitUntilAsync(() => events.Events[0].Text == "HEAD now points to branch feature.");
+            repository.Commit("On feature", "other.txt");
+            await WaitUntilAsync(() => events.Events[0].Text.Contains("Branch feature moved"));
+            time.Elapsed += TimeSpan.FromMilliseconds(350);
+            TakePicture(window, "26-branch-middle");
+
+            // The unreachable commits and the branch of the event are emphasized.
+            events.SelectedEvent = events.Events.Single(item => item.Text.Contains("became unreachable"));
+            Assert.Equal(4, graph.HighlightCount);
+            time.Elapsed += TimeSpan.FromSeconds(5);
+            TakePicture(window, "27-highlight");
+            repository.Git("tag", "v1");
+            await WaitUntilAsync(() => events.Events[0].Text.StartsWith("Tag v1"));
+            Assert.Equal(4, graph.HighlightCount);
+            events.SelectedEvent = null;
+            Assert.Equal(0, graph.HighlightCount);
+
+            // The reflog explains why a commit is unreachable.
+            Click(window, graph.FindCommit(graph.Content!.State.UnreachableCommits.First())!.Value);
+            await WaitUntilAsync(() => GetDetails(window).AllText.Contains("reset: moving to HEAD~2"));
+            Assert.Contains("Branch main moved from", GetDetails(window).AllText);
+            TakePicture(window, "28-lost");
+
+            // Many changes are only faded.
+            for (var i = 0; i < 60; i++) File.WriteAllText(Path.Combine(repository.Root, ".git", "refs", "tags", $"many{i}"), graph.Content!.State.Head.Target + "\n");
+            await WaitUntilAsync(() => events.Events[0].Text.Contains("tags were created"));
+            TakePicture(window, "29-many");
+
+            FindBox(window, "HorizontalBox").IsChecked = true;
+            await WaitUntilAsync(() => graph.Content!.View.IsHorizontal);
+            Assert.False(graph.IsInTransition);
+            FindBox(window, "TagsBox").IsChecked = false;
+            repository.Commit("Horizontal", "other.txt");
+            await WaitUntilAsync(() => events.Events[0].Text.StartsWith("New commit"));
+            time.Elapsed += TimeSpan.FromMilliseconds(350);
+            TakePicture(window, "30-horizontal-middle");
+
+            window.FindControl<ComboBox>("AnimationBox")!.SelectedItem = AnimationSpeed.Off;
+            repository.Commit("Without animation", "other.txt");
+            await WaitUntilAsync(() => GetStatus(window).Contains("9 commits"));
+            Assert.False(graph.IsInTransition);
+            window.FindControl<ComboBox>("AnimationBox")!.SelectedItem = AnimationSpeed.Fast;
+            graph.PrefersReducedMotion = () => true;
+            repository.Commit("Reduced motion", "other.txt");
+            await WaitUntilAsync(() => GetStatus(window).Contains("10 commits"));
+            Assert.False(graph.IsInTransition);
+
+            FindBox(window, "EventsBox").IsChecked = false;
+            Assert.False(events.IsVisible);
+            // Opening a repository removes the events, even if it is the same one.
+            await window.OpenAsync(repository.Root);
+            Assert.Empty(events.Events);
+            window.Close();
+        });
+    }
+
     [Fact]
     public async Task SwitchesBetweenRepositoriesAndKeepsSettings()
     {
@@ -395,6 +500,20 @@ public class WindowTests(ITestOutputHelper output)
                 var graph = window.GetVisualDescendants().OfType<GraphView>().Single();
                 window.FindControl<CheckBox>("ObjectsBox")!.IsChecked = true;
                 await WaitUntilAsync(() => graph.HasObject(node => node.Kind == Core.ObjectNodeKind.Tree));
+
+                // Only the animation of a commit in a large graph has to be calculated completely for every frame.
+                var clock = new ManualTime();
+                graph.Time = clock;
+                graph.PrefersReducedMotion = () => false;
+                repository.Commit("One more", "dir0/one-more.txt");
+                await WaitUntilAsync(() => graph.IsInTransition);
+                // While an animation is running, several frames are drawn for each picture.
+                var count = graph.RenderCount;
+                var animated = MeasureFrames(() => clock.Elapsed += TimeSpan.FromMilliseconds(15)) * 40 / (graph.RenderCount - count);
+                Assert.True(graph.RenderCount - count >= 40);
+                clock.Elapsed += TimeSpan.FromSeconds(5);
+                output.WriteLine($"{name}: frame {animated:F1} ms during animation");
+                Assert.True(animated < 33, "Less than 30 frames per second.");
 
                 var normal = MeasureFrames(() => graph.Pan(new Vector(0, -25)));
                 graph.FitToWindow();

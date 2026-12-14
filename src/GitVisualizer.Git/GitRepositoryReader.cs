@@ -157,15 +157,10 @@ public sealed class GitRepositoryReader : IRepositoryReader
     private List<(string, StoredRef)> ReadOtherHeads()
     {
         var result = new List<(string, StoredRef)>();
-        if (_location.IsLinkedWorktree) Add("main worktree", _location.CommonDirectory);
-        foreach (var worktree in GitFiles.List(Path.Combine(_location.CommonDirectory, "worktrees")).OrderBy(d => d.Name, StringComparer.Ordinal))
-            if (worktree is DirectoryInfo && worktree.FullName != _location.GitDirectory) Add(worktree.Name, worktree.FullName);
+        foreach (var (gitDirectory, _) in _location.ListWorktrees().Skip(1))
+            if (_refStore.ReadHead(gitDirectory) is { } head)
+                result.Add((gitDirectory == _location.CommonDirectory ? "main worktree" : Path.GetFileName(gitDirectory), head));
         return result;
-
-        void Add(string name, string gitDirectory)
-        {
-            if (_refStore.ReadHead(gitDirectory) is { } head) result.Add((name, head));
-        }
     }
 
     private RepositoryOperations ReadOperations(Dictionary<string, StoredRef> refs)
@@ -190,7 +185,8 @@ public sealed class GitRepositoryReader : IRepositoryReader
         using var session = new ReadSession();
         var objects = onlyReachable ? null : _objects.ListObjects(session, problems, cancellationToken);
         var commits = objects is null ? ImmutableDictionary<ObjectId, Commit>.Empty : ReadCommits(session, objects, problems, cancellationToken);
-        if (objects is null) PreloadCommits(cancellationToken);
+        var log = _refStore.ReadLog();
+        if (objects is null) PreloadCommits(log, cancellationToken);
         Func<ObjectId, ObjectType?> getType = objects is null
             ? id => _objects.ReadType(session, id, problems)
             : id => objects.TryGetValue(id, out var type) ? type : null;
@@ -227,6 +223,7 @@ public sealed class GitRepositoryReader : IRepositoryReader
             Stashes = [.. roots.Stashes],
             IsComplete = !onlyReachable,
             OtherWorktrees = otherHeads,
+            Log = [.. log],
             Commits = commits,
             UnreachableCommits = unreachable,
             MissingCommits = missing,
@@ -247,9 +244,9 @@ public sealed class GitRepositoryReader : IRepositoryReader
     /// A parent is only known after its child was read, so the history cannot be read in parallel. The reflog
     /// however contains most commits that were created in this repository, and these are stored as single files.
     /// </summary>
-    private void PreloadCommits(CancellationToken cancellationToken)
+    private void PreloadCommits(List<LogEntry> log, CancellationToken cancellationToken)
     {
-        var ids = _refStore.ReadLoggedIds().Where(id => !_commits.ContainsKey(id)).Take(MaxPreloadedCommits);
+        var ids = log.Select(entry => entry.New).OfType<ObjectId>().Distinct().Where(id => !_commits.ContainsKey(id)).Take(MaxPreloadedCommits);
         var commits = _commits.ToBuilder();
         foreach (var (id, content) in _objects.ReadLooseObjects(ids, MaxPreloadedSize, cancellationToken))
         {

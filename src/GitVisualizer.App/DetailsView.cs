@@ -81,6 +81,7 @@ public sealed class DetailsView : UserControl
         AddTitle(stash >= 0 ? $"Stash entry {stash}" : $"Commit {commit.Id.ToShortString()}");
         if (state.UnreachableCommits.Contains(commit.Id))
             Add(CreateText("Unreachable: no ref leads to this commit any more. It exists until Git removes it.", isPale: true));
+        if (_content.LostCommit is { } lost) AddLostCommit(lost);
         AddHash("Hash", commit.Id);
 
         var message = commit.Message.TrimEnd();
@@ -102,6 +103,37 @@ public sealed class DetailsView : UserControl
         AddChangedFiles(commit);
     }
 
+    private void AddLostCommit(LostCommit lost)
+    {
+        var note = CreateText(lost.IsKept
+            ? "The reflog still leads to this commit, so Git keeps it for now."
+            : "The reflog does not lead to this commit. Git can remove it at any time.", isPale: true);
+        if (lost.Cause is not { } cause)
+        {
+            AddField("Reflog", CreateText("It does not contain the reason why this commit became unreachable."), note);
+            return;
+        }
+        var target = cause.New is { } id ? $"moved from {cause.Old!.Value.ToShortString()} to {id.ToShortString()}" : "was deleted";
+        var isHead = cause.RefName.EndsWith("HEAD", StringComparison.Ordinal);
+        var name = isHead ? cause.RefName : $"{(cause.RefName.StartsWith("refs/heads/", StringComparison.Ordinal) ? "Branch " : "")}{Ref.GetShortName(cause.RefName)}";
+        AddField("Became unreachable", CreateText($"{name} {target}\n{FormatTime(cause.When)}"));
+        AddField("Reason in the reflog", CreateText(cause.Message.Length == 0 ? "(none)" : cause.Message), note);
+        // HEAD only left the commit, but the branch still contained it. Deleting a branch also deletes its reflog.
+        if (isHead && GetLeftBranch(cause.Message) is { } branch && _content!.State.Refs.All(r => r.Name != "refs/heads/" + branch))
+            Add(CreateText($"The branch {branch} does not exist any more. Its own reflog was deleted with it.", isPale: true));
+    }
+
+    /// <summary>Format of the message: checkout: moving from feature to main</summary>
+    private static string? GetLeftBranch(string message)
+    {
+        const string prefix = "checkout: moving from ";
+        if (!message.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var name = message[prefix.Length..].Split(' ')[0];
+        return ObjectId.TryParse(name, out _) ? null : name;
+    }
+
+    private static string FormatTime(DateTimeOffset time) => time.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture);
+
     private string GetParentNote(Commit commit, int index)
     {
         if (!_content!.State.Commits.ContainsKey(commit.Parents[index]))
@@ -121,7 +153,7 @@ public sealed class DetailsView : UserControl
     private string Format(Signature signature)
     {
         var email = _content!.View.ShowEmail && signature.Email.Length > 0 ? $" <{signature.Email}>" : "";
-        return $"{signature.Name}{email}\n{signature.When.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)}";
+        return $"{signature.Name}{email}\n{FormatTime(signature.When)}";
     }
 
     private async void AddChangedFiles(Commit commit)
@@ -254,7 +286,7 @@ public sealed class DetailsView : UserControl
     private static SelectableTextBlock CreateHash(ObjectId id) => new() { Text = id.ToString(), FontFamily = HashFont, FontSize = 12, TextWrapping = TextWrapping.Wrap };
 
     /// <summary>Control characters from the repository are not displayed.</summary>
-    private static string Clean(string text) => string.Concat(text.Select(c => char.IsControl(c) && c is not ('\n' or '\t') ? ' ' : c));
+    internal static string Clean(string text) => string.Concat(text.Select(c => char.IsControl(c) && c is not ('\n' or '\t') ? ' ' : c));
 
     private static SelectableTextBlock CreateText(string text, bool isPale = false)
     {

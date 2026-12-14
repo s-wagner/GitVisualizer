@@ -74,6 +74,13 @@ public sealed record Head(string? Branch, ObjectId? Target)
 
 public sealed record WorktreeHead(string Worktree, Head Head);
 
+/// <summary>Recorded movement of a ref. Git keeps these entries for a limited time and only in the repository where it happened.</summary>
+/// <param name="RefName">Full name of the ref. HEAD of another worktree is called worktrees/name/HEAD or main-worktree/HEAD.</param>
+/// <param name="Old">Null if the ref was created.</param>
+/// <param name="New">Null if the ref was deleted.</param>
+/// <param name="Message">Operation and details, e.g. "reset: moving to HEAD~1".</param>
+public sealed record LogEntry(string RefName, ObjectId? Old, ObjectId? New, DateTimeOffset When, string Message);
+
 /// <param name="Stage">0 for normal entries, 1 to 3 for the sides of a conflict.</param>
 public sealed record IndexEntry(string Path, ObjectId Id, int Mode, int Stage, bool IntentToAdd);
 
@@ -95,6 +102,9 @@ public sealed record RepositoryState
     public required ImmutableArray<ObjectId> Stashes { get; init; }
 
     public required ImmutableArray<WorktreeHead> OtherWorktrees { get; init; }
+
+    /// <summary>The reflog. The entries of a ref are in the order in which they were written.</summary>
+    public required ImmutableArray<LogEntry> Log { get; init; }
 
     /// <summary>False if unreachable commits were not searched yet.</summary>
     public required bool IsComplete { get; init; }
@@ -131,6 +141,7 @@ public sealed record RepositoryState
         && Upstreams.All(pair => other.Upstreams.GetValueOrDefault(pair.Key) == pair.Value)
         && Stashes.SequenceEqual(other.Stashes)
         && OtherWorktrees.SequenceEqual(other.OtherWorktrees)
+        && Log.SequenceEqual(other.Log)
         && Problems.SequenceEqual(other.Problems)
         && Index.HasValue == other.Index.HasValue
         && (Index is not { } index || index.SequenceEqual(other.Index!.Value))

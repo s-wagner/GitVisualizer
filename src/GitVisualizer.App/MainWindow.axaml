@@ -35,10 +35,17 @@
               <CheckBox Name="OtherRefsBox" Content="Other refs" />
               <Separator Margin="0,6" />
               <CheckBox Name="DetailsBox" Content="Details" />
+              <CheckBox Name="EventsBox" Content="Events" />
               <CheckBox Name="EmailBox" Content="E-mail addresses" />
               <Separator Margin="0,6" />
               <CheckBox Name="IndexBox" Content="Index as object" />
               <CheckBox Name="DanglingBox" Content="Unreachable objects" />
+              <Separator Margin="0,6" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="Animation" VerticalAlignment="Center" />
+                <ComboBox Name="AnimationBox" AutomationProperties.Name="Speed of the animation" />
+              </StackPanel>
+              <TextBlock Name="AnimationNote" Text="Animations are switched off in the settings of the operating system." FontSize="12" MaxWidth="260" TextWrapping="Wrap" Margin="0,4,0,0" />
             </StackPanel>
           </Flyout>
         </Button.Flyout>
@@ -55,10 +62,12 @@
     <Border DockPanel.Dock="Bottom" Padding="12,4" Background="#F6F8FA" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0">
       <TextBlock Name="StatusText" Text="Open an existing Git repository." TextWrapping="Wrap" />
     </Border>
-    <Grid Name="ContentGrid" ColumnDefinitions="*,Auto,340">
+    <Grid Name="ContentGrid" ColumnDefinitions="*,Auto,340" RowDefinitions="*,Auto,120">
       <local:GraphView x:Name="Graph" />
       <GridSplitter Name="DetailsSplitter" Grid.Column="1" Width="5" Background="#D0D7DE" ResizeDirection="Columns" />
       <local:DetailsView x:Name="Details" Grid.Column="2" />
+      <GridSplitter Name="EventsSplitter" Grid.Row="1" Grid.ColumnSpan="3" Height="5" Background="#D0D7DE" ResizeDirection="Rows" />
+      <local:EventsView x:Name="Events" Grid.Row="2" Grid.ColumnSpan="3" />
     </Grid>
   </DockPanel>
 </Window>

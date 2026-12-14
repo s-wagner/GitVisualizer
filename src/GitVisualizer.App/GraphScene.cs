@@ -59,6 +59,7 @@ internal sealed class GraphScene
     private static readonly IBrush UnreachableBrush = Brush("#AFB8C1");
     private static readonly IBrush AncestorBrush = Brush("#B6D4FE");
     private static readonly IPen SelectionPen = new Pen(Brush("#0550AE"), 2.5);
+    private static readonly IPen UnreachableSelectionPen = new Pen(Brush("#0550AE"), 2.5, DashStyle.Dash);
     private static readonly IPen NodePen = new Pen(Brushes.White, 1.5);
     private static readonly IPen ObjectPen = new Pen(Brush("#57606A"), 1.2);
     private static readonly IPen DashedPen = new Pen(Brush("#656D76"), 1.2, DashStyle.Dash);
@@ -79,10 +80,17 @@ internal sealed class GraphScene
     private static readonly LabelStyle StashStyle = new(TextBrush, Brush("#EADCF8"), new Pen(Brush("#6639BA"), 1), 0);
     private static readonly LabelStyle NoticeStyle = new(Brush("#7A2E00"), Brush("#FFF1E5"), new Pen(Brush("#BC4C00"), 1, DashStyle.Dot), 0);
 
-    public sealed record Line(Geometry Geometry, IPen Pen, IBrush? ArrowBrush, Geometry? Arrow, Rect Bounds);
+    // Elements with the same key in two scenes represent the same thing, so one can be moved to the position of the other.
 
+    /// <param name="Key">Null if the line cannot be identified in another scene.</param>
+    /// <param name="Points">Start followed by three points for each Bézier curve.</param>
+    /// <param name="Style">Lines with the same value look the same except for their position.</param>
+    public sealed record Line(object? Key, Point[] Points, Geometry Geometry, IPen Pen, object Style, IBrush? ArrowBrush, Vector Direction, Geometry? Arrow, Rect Bounds);
+
+    /// <param name="Key">Null if the text cannot be identified in another scene.</param>
+    /// <param name="Commit">The commit beside which the text is displayed.</param>
     /// <param name="Target">Element that is selected by a click, null if the text belongs to its commit.</param>
-    public sealed record Label(FormattedText Text, Point Position, Rect Bounds, LabelStyle? Style, Selection? Target, bool IsSelected);
+    public sealed record Label(object? Key, ObjectId? Commit, FormattedText Text, Point Position, Rect Bounds, LabelStyle? Style, Selection? Target, bool IsSelected);
 
     public sealed record LabelStyle(IBrush Text, IBrush? Fill, IPen? Border, double Radius);
     public sealed record Node(Point Center, CommitNode Commit, IBrush Fill, IPen Pen, IBrush? Halo);
@@ -98,6 +106,8 @@ internal sealed class GraphScene
     private readonly double[] _laneY = [];
     private readonly ILookup<ObjectId, Ref> _refs;
     private double _objectsLeft;
+    private ObjectId? _owner;
+    private int _ownerTextCount;
 
     public GraphScene(GraphContent content, TextCache texts)
     {
@@ -120,6 +130,7 @@ internal sealed class GraphScene
         _objectsLeft = TextLeft;
         foreach (var node in content.History.Nodes) AddCommit(node, labels[node.Row]);
         _objectsLeft += 70;
+        _owner = null;
         if (!_isHorizontal) AddObjects(content.Objects);
 
         Extent = _isHorizontal
@@ -149,6 +160,10 @@ internal sealed class GraphScene
 
     /// <summary>The newest commit is at the top or on the right.</summary>
     private Point ToPoint(double along, double across) => _isHorizontal ? new Point(TotalWidth - along, across) : new Point(across, along);
+
+    /// <summary>Node of the selected commit, null if there is none or if it is not displayed.</summary>
+    public Node? SelectedNode =>
+        _content.SelectedCommit is { } id && _content.History.ById.TryGetValue(id, out var node) ? Nodes[node.Row] : null;
 
     /// <summary>Returns null if the commit is not displayed.</summary>
     public Point? FindCommit(ObjectId id) =>
@@ -225,11 +240,18 @@ internal sealed class GraphScene
 
     private void AddCommit(CommitNode node, List<RefLabel> refs)
     {
+        (_owner, _ownerTextCount) = (node.Commit.Id, 0);
         var center = FindCommit(node.Commit.Id)!.Value;
         var brush = node.IsUnreachable ? UnreachableBrush : LaneBrushes[node.Lane % LaneBrushes.Length];
         var isSelected = _content.SelectedCommit is { } selected && _content.History.ById.GetValueOrDefault(selected) == node;
         Nodes.Add(new Node(center, node, node.IsUnreachable ? Brushes.White : brush,
-            isSelected ? SelectionPen : node.IsUnreachable ? DashedPen : NodePen,
+            (isSelected, node.IsUnreachable) switch
+            {
+                (true, false) => SelectionPen,
+                (true, true) => UnreachableSelectionPen,
+                (false, true) => DashedPen,
+                _ => NodePen
+            },
             _content.Ancestors.Contains(node.Commit.Id) ? AncestorBrush : null));
 
         var textBrush = node.IsUnreachable ? PaleTextBrush : TextBrush;
@@ -322,7 +344,8 @@ internal sealed class GraphScene
         var width = double.IsFinite(text.MaxTextWidth) && text.MaxTextWidth > 0 ? Math.Max(text.MaxTextWidth, text.Width) : text.Width;
         var bounds = new Rect(position, new Size(width, text.Height));
         if (style is not null) bounds = bounds.Inflate(new Thickness(5, 1));
-        Labels.Add(new Label(text, position, bounds, style, target, target is not null && target == _content.Selection));
+        object? key = target is not null ? target : _owner is { } owner ? (owner, _ownerTextCount++) : null;
+        Labels.Add(new Label(key, _owner, text, position, bounds, style, target, target is not null && target == _content.Selection));
     }
 
     private void AddCommitEdge(CommitEdge edge)
@@ -330,40 +353,58 @@ internal sealed class GraphScene
         var brush = edge.Child.IsUnreachable ? UnreachableBrush : LaneBrushes[(edge.ParentIndex == 0 ? edge.Child.Lane : edge.Lane) % LaneBrushes.Length];
         var isHighlighted = _content.Ancestors.Contains(edge.Child.Commit.Id) && _content.Ancestors.Contains(edge.ParentId);
         // The line to the first parent is thicker than the lines to the other parents.
-        var pen = new Pen(brush, (edge.ParentIndex == 0 ? 2.5 : 1.3) + (isHighlighted ? 1.5 : 0), edge.Child.IsUnreachable ? DashStyle.Dash : null);
+        var thickness = (edge.ParentIndex == 0 ? 2.5 : 1.3) + (isHighlighted ? 1.5 : 0);
+        var pen = new Pen(brush, thickness, edge.Child.IsUnreachable ? DashStyle.Dash : null);
+        var key = (edge.Child.Commit.Id, edge.ParentId, edge.ParentIndex);
+        var style = (brush, thickness, HasParent: edge.Parent is not null);
+        var direction = _isHorizontal ? new Vector(-1, 0) : new Vector(0, 1);
         var start = GetAlong(edge.Child.Row);
         var startLane = GetAcross(edge.Child.Lane);
         if (edge.Parent is not { } parent)
         {
             // A short dotted line shows that the history continues although the parent is not displayed.
-            var line = new LineGeometry(ToPoint(start, startLane), ToPoint(start + RowHeight * 0.75, startLane));
-            Lines.Add(new Line(line, new Pen(brush, 2, DashStyle.Dot), null, null, line.Bounds));
+            var (from, to) = (ToPoint(start, startLane), ToPoint(start + RowHeight * 0.75, startLane));
+            Lines.Add(CreateLine(key, [from, from, to, to], new Pen(brush, 2, DashStyle.Dot), style, null, direction));
             return;
         }
 
         var end = GetAlong(parent.Row);
         var endLane = GetAcross(parent.Lane);
         var lane = GetAcross(edge.Lane);
+        var (first, last) = (ToPoint(start, startLane), ToPoint(end, endLane));
+        Point[] points;
+        if (parent.Row == edge.Child.Row + 1)
+        {
+            // Empty curves at both ends allow to transform it into a longer line.
+            var middle = (start + end) / 2;
+            points = [first, first, first, first, ToPoint(middle, startLane), ToPoint(middle, endLane), last, last, last, last];
+        }
+        else
+        {
+            var (top, bottom) = (ToPoint(start + Step, lane), ToPoint(end - Step, lane));
+            points =
+            [
+                first, ToPoint(start + Step / 2, startLane), ToPoint(start + Step / 2, lane), top, top, bottom, bottom,
+                ToPoint(end - Step / 2, lane), ToPoint(end - Step / 2, endLane), last
+            ];
+        }
+        Lines.Add(CreateLine(key, points, pen, style, brush, direction));
+    }
+
+    /// <param name="arrowBrush">Null for a line without an arrow.</param>
+    public static Line CreateLine(object? key, Point[] points, IPen pen, object style, IBrush? arrowBrush, Vector direction)
+    {
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
         {
-            context.BeginFigure(ToPoint(start, startLane), false);
-            if (parent.Row == edge.Child.Row + 1)
-            {
-                var middle = (start + end) / 2;
-                context.CubicBezierTo(ToPoint(middle, startLane), ToPoint(middle, endLane), ToPoint(end, endLane));
-            }
-            else
-            {
-                context.CubicBezierTo(ToPoint(start + Step / 2, startLane), ToPoint(start + Step / 2, lane), ToPoint(start + Step, lane));
-                context.LineTo(ToPoint(end - Step, lane));
-                context.CubicBezierTo(ToPoint(end - Step / 2, lane), ToPoint(end - Step / 2, endLane), ToPoint(end, endLane));
-            }
+            context.BeginFigure(points[0], false);
+            for (var i = 1; i < points.Length; i += 3)
+                if (points[i + 2] != points[i - 1]) context.CubicBezierTo(points[i], points[i + 1], points[i + 2]);
             context.EndFigure(false);
         }
-        var direction = _isHorizontal ? new Vector(-1, 0) : new Vector(0, 1);
-        var arrow = CreateArrow(ToPoint(end, endLane) - direction * (CommitRadius + 1), direction);
-        Lines.Add(new Line(geometry, pen, brush, arrow, geometry.Bounds));
+        // Lines between commits end in the center of the node.
+        var arrow = arrowBrush is null ? null : CreateArrow(points[^1] - (key is null ? default : direction * (CommitRadius + 1)), direction);
+        return new Line(key, points, geometry, pen, style, arrowBrush, direction, arrow, geometry.Bounds);
     }
 
     private static StreamGeometry CreateArrow(Point tip, Vector direction)
@@ -423,16 +464,12 @@ internal sealed class GraphScene
 
         void AddCurve(Point start, Point corner, Point end, bool withArrow = true)
         {
-            var geometry = new StreamGeometry();
-            using (var context = geometry.Open())
-            {
-                context.BeginFigure(start, false);
-                if (corner != start) context.CubicBezierTo(new Point((start.X + corner.X) / 2, start.Y), new Point((start.X + corner.X) / 2, corner.Y), corner);
-                var middle = (corner.X + end.X) / 2;
-                context.CubicBezierTo(new Point(middle, corner.Y), new Point(middle, end.Y), end);
-                context.EndFigure(false);
-            }
-            Lines.Add(new Line(geometry, ObjectPen, withArrow ? brush : null, withArrow ? CreateArrow(end, new Vector(1, 0)) : null, geometry.Bounds));
+            var (before, after) = ((start.X + corner.X) / 2, (corner.X + end.X) / 2);
+            Point[] points =
+            [
+                start, new Point(before, start.Y), new Point(before, corner.Y), corner, new Point(after, corner.Y), new Point(after, end.Y), end
+            ];
+            Lines.Add(CreateLine(null, points, ObjectPen, ObjectPen, withArrow ? brush : null, new Vector(1, 0)));
         }
     }
 }

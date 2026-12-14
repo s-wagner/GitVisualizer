@@ -12,9 +12,6 @@ public sealed class GraphView : Control
     private const double MinScale = 0.05;
     private const double MaxScale = 4;
 
-    private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.Parse("#DDEBFF"));
-    private static readonly IPen SelectedLabelPen = new Pen(new SolidColorBrush(Color.Parse("#0550AE")), 3);
-
     private readonly TextCache _texts = new();
     private GraphContent? _content;
     private GraphScene? _scene;
@@ -22,6 +19,10 @@ public sealed class GraphView : Control
     private Vector _offset;
     private Point? _dragStart;
     private bool _dragged;
+    private GraphTransition? _transition;
+    private bool _isFrameRequested;
+    private RepositoryEvent? _highlight;
+    private HashSet<ObjectId> _highlightedCommits = [];
 
     public GraphView()
     {
@@ -38,6 +39,44 @@ public sealed class GraphView : Control
     /// <summary>Raised if the user opens the context menu of an element.</summary>
     public event Action<Selection>? MenuRequested;
 
+    /// <summary>Replaced by tests.</summary>
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
+    /// <summary>Replaced by tests.</summary>
+    internal Func<bool> PrefersReducedMotion { get; set; } = SystemOptions.PrefersReducedMotion;
+
+    internal bool IsInTransition => _transition is { IsFinished: false };
+
+    /// <summary>Emphasizes the commits and refs of an event as long as they exist, null to end this.</summary>
+    public void Highlight(RepositoryEvent? item)
+    {
+        _highlight = item;
+        _highlightedCommits = [.. item?.Commits ?? []];
+        InvalidateVisual();
+        if (item is null || _scene is null) return;
+        // The target of a ref is the first commit of the event.
+        foreach (var id in item.Commits)
+        {
+            if (_scene.FindCommit(id) is null) continue;
+            BringIntoView(id);
+            return;
+        }
+        if (_scene.Labels.FirstOrDefault(IsHighlighted) is { Commit: { } commit }) BringIntoView(commit);
+    }
+
+    /// <summary>Number of commits and refs that are emphasized.</summary>
+    internal int HighlightCount => _highlight is null || _scene is null ? 0 : _scene.Nodes.Count(IsHighlighted) + _scene.Labels.Count(IsHighlighted);
+
+    private bool IsHighlighted(GraphScene.Node node) =>
+        node.Commit.Kind == CommitNodeKind.Section ? node.Commit.Section.Any(commit => _highlightedCommits.Contains(commit.Id)) : _highlightedCommits.Contains(node.Commit.Commit.Id);
+
+    private bool IsHighlighted(GraphScene.Label label) => label.Target switch
+    {
+        RefSelection { Name: var name } => _highlight!.Refs.Contains(name),
+        HeadSelection { Worktree: null } => _highlight!.Refs.Contains("HEAD"),
+        _ => false
+    };
+
     private bool IsHorizontal => _content?.View.IsHorizontal == true;
 
     /// <summary>Replaces the content. The visible part does not jump.</summary>
@@ -48,6 +87,7 @@ public sealed class GraphView : Control
         var turned = content is not null && _content is not null && content.View.IsHorizontal != IsHorizontal;
         var anchor = isFirst || turned || content is null ? null : FindAnchor(content, wasAtStart);
         var before = anchor is { } id ? _scene!.FindCommit(id) : null;
+        var (oldContent, oldScene, oldOffset) = (_content, _scene, _offset);
 
         _content = content;
         _scene = content is null ? null : new GraphScene(content, _texts);
@@ -55,7 +95,47 @@ public sealed class GraphView : Control
         else if (isFirst || turned || content is null) ResetView();
         else if (wasAtStart) MoveToStart();
         if (turned && content!.SelectedCommit is { } selected) BringIntoView(selected);
+        UpdateTransition(turned ? null : oldContent, oldScene, (oldOffset - _offset) / _scale);
         InvalidateVisual();
+    }
+
+    /// <summary>Changes of the repository are animated, changes of the selection or the options are not.</summary>
+    private void UpdateTransition(GraphContent? previous, GraphScene? scene, Vector shift)
+    {
+        var running = _transition;
+        _transition = null;
+        // The first unreachable commits are not new, they were only found later.
+        if (_content is null || previous is not { State.IsComplete: true } || ReferenceEquals(previous.State, _content.State)) return;
+        if (GetDuration(_content.View.Animation) is not { } duration || PrefersReducedMotion()) return;
+        _transition = GraphTransition.Create(scene!, _scene!, shift, duration, Time);
+        if (_transition is null && shift == default && running is { IsFinished: false })
+        {
+            // Only something that is not displayed has changed, e.g. the reflog.
+            running.Retarget(_scene!);
+            _transition = running;
+        }
+        RequestFrame();
+    }
+
+    private static TimeSpan? GetDuration(AnimationSpeed speed) => speed switch
+    {
+        AnimationSpeed.Off => null,
+        AnimationSpeed.Slow => TimeSpan.FromMilliseconds(2000),
+        AnimationSpeed.Fast => TimeSpan.FromMilliseconds(350),
+        _ => TimeSpan.FromMilliseconds(700)
+    };
+
+    private void RequestFrame()
+    {
+        if (_isFrameRequested || _transition is null || TopLevel.GetTopLevel(this) is not { } window) return;
+        _isFrameRequested = true;
+        window.RequestAnimationFrame(_ =>
+        {
+            _isFrameRequested = false;
+            InvalidateVisual();
+            // After the end one more frame shows the final state.
+            if (IsInTransition) RequestFrame();
+        });
     }
 
     /// <summary>Finds a commit that keeps its position on the screen.</summary>
@@ -147,60 +227,28 @@ public sealed class GraphView : Control
     internal Rect? FindLabel(Selection target) =>
         _scene?.Labels.FirstOrDefault(label => label.Target == target) is { } found ? ToScreen(found.Bounds) : null;
 
+    /// <summary>Number of times the content was drawn.</summary>
+    internal int RenderCount { get; private set; }
+
     public override void Render(DrawingContext context)
     {
+        RenderCount++;
         // The whole area has to be painted to receive pointer events.
         context.FillRectangle(Brushes.White, new Rect(Bounds.Size));
         if (_content is null || _scene is null) return;
         var visible = new Rect(ToContent(default), ToContent(new Point(Bounds.Width, Bounds.Height))).Inflate(GraphScene.RowHeight);
 
         using var transform = context.PushTransform(Matrix.CreateScale(_scale, _scale) * Matrix.CreateTranslation(_offset));
-        if (_content.SelectedCommit is { } selected && _scene.FindCommit(selected) is { } position)
-            context.DrawRectangle(SelectionBrush, null, new RoundedRect(_scene.GetCell(position), 6));
-        foreach (var line in _scene.Lines)
-        {
-            if (!IsVisible(line.Bounds)) continue;
-            context.DrawGeometry(null, line.Pen, line.Geometry);
-            if (line.Arrow is not null) context.DrawGeometry(line.ArrowBrush, null, line.Arrow);
-        }
-        foreach (var node in _scene.Nodes)
-            if (visible.Contains(node.Center)) DrawNode(context, node);
-        foreach (var box in _scene.Boxes)
-            if (IsVisible(box.Bounds)) context.DrawRectangle(box.Fill, box.Pen, new RoundedRect(box.Bounds, box.Radius));
         // Text is unreadable and slow if it is very small.
-        if (_scale * TextCache.FontSize < 3) return;
+        var painter = new GraphPainter(visible, showTexts: _scale * TextCache.FontSize >= 3);
+        if (_transition is { IsFinished: true }) _transition = null;
+        if (_transition is null) painter.Draw(context, _scene);
+        else _transition.Draw(context, painter);
+        if (_highlight is null) return;
+        foreach (var node in _scene.Nodes)
+            if (IsHighlighted(node)) painter.DrawMark(context, node);
         foreach (var label in _scene.Labels)
-        {
-            if (!IsVisible(label.Bounds)) continue;
-            if (label.Style is { } style)
-                context.DrawRectangle(style.Fill, label.IsSelected ? SelectedLabelPen : style.Border, new RoundedRect(label.Bounds, style.Radius));
-            context.DrawText(label.Text, label.Position);
-        }
-
-        // Straight lines have no extent in one direction, so they would not count as an intersection.
-        bool IsVisible(Rect bounds) =>
-            bounds.Left <= visible.Right && bounds.Right >= visible.Left && bounds.Top <= visible.Bottom && bounds.Bottom >= visible.Top;
-    }
-
-    private static void DrawNode(DrawingContext context, GraphScene.Node node)
-    {
-        const double radius = GraphScene.CommitRadius;
-        var square = new Rect(node.Center, default(Size)).Inflate(radius);
-        if (node.Halo is not null) context.DrawEllipse(node.Halo, null, node.Center, radius + 4, radius + 4);
-        switch (node.Commit.Kind)
-        {
-            case CommitNodeKind.Stash:
-                context.DrawRectangle(node.Fill, node.Pen, square);
-                break;
-            case CommitNodeKind.Section:
-                context.DrawRectangle(Brushes.White, new Pen(GraphScene.TextBrush, 1.2), new RoundedRect(square, radius));
-                foreach (var offset in new[] { -3.5, 0, 3.5 })
-                    context.DrawEllipse(GraphScene.TextBrush, null, node.Center + new Vector(0, offset), 1.2, 1.2);
-                break;
-            default:
-                context.DrawEllipse(node.Fill, node.Pen, node.Center, radius, radius);
-                break;
-        }
+            if (IsHighlighted(label)) painter.DrawMark(context, label);
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)

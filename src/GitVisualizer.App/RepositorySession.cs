@@ -8,6 +8,8 @@ namespace GitVisualizer.App;
 /// <param name="SelectedCommit">The selected commit or the commit a selected ref points to.</param>
 /// <param name="Ancestors">Ancestors of the selected commit, including itself.</param>
 /// <param name="Tracking">Distance to the upstream by full name of the branch.</param>
+/// <param name="LostCommit">What the reflog knows about the selected commit, null if the commit is reachable.</param>
+/// <param name="Events">Observed changes, the newest first.</param>
 public sealed record GraphContent(
     RepositoryState State,
     HistoryLayout History,
@@ -16,6 +18,8 @@ public sealed record GraphContent(
     ObjectId? SelectedCommit,
     IReadOnlySet<ObjectId> Ancestors,
     ImmutableDictionary<string, Tracking> Tracking,
+    LostCommit? LostCommit,
+    ImmutableArray<RepositoryEvent> Events,
     ViewOptions View);
 
 /// <summary>Display options for the objects beside the commits.</summary>
@@ -27,6 +31,8 @@ public sealed record ObjectOptions(bool ShowObjects = false, bool ShowIndex = fa
 /// </summary>
 public sealed class RepositorySession : IAsyncDisposable
 {
+    public const int MaxEvents = 200;
+
     private readonly GitRepositoryReader _reader;
     private readonly RepositoryMonitor _monitor;
     private readonly Lock _lock = new();
@@ -35,6 +41,7 @@ public sealed class RepositorySession : IAsyncDisposable
     private RepositoryState? _state;
     private HistoryLayout? _history;
     private ImmutableDictionary<string, Tracking> _tracking = ImmutableDictionary<string, Tracking>.Empty;
+    private ImmutableArray<RepositoryEvent> _events = [];
     private Selection? _selection;
     private ImmutableHashSet<ObjectId> _expandedCommits = [];
     private ImmutableHashSet<ObjectId> _expandedTrees = [];
@@ -48,6 +55,9 @@ public sealed class RepositorySession : IAsyncDisposable
         _monitor = new RepositoryMonitor(reader);
         _monitor.StateChanged += state => Update(() =>
         {
+            // While unreachable commits are still searched, it is unknown which commits are new.
+            if (_state is { IsComplete: true } previous && state.IsComplete)
+                _events = [.. StateComparison.Compare(previous, state, _reader.ReadTree, DateTimeOffset.Now).Reverse().Concat(_events).Take(MaxEvents)];
             _state = state;
             _tracking = Ancestry.GetTracking(state);
             if (_selection?.IsValid(state) == false) _selection = null;
@@ -169,7 +179,8 @@ public sealed class RepositorySession : IAsyncDisposable
             };
             ContentChanged?.Invoke(new GraphContent(
                 _state, _history, ObjectLayout.Create(_history, objectSelection, _reader.ReadTree), _selection, selected,
-                selected is { } start ? Ancestry.Find(_state, start) : ImmutableHashSet<ObjectId>.Empty, _tracking, _view));
+                selected is { } start ? Ancestry.Find(_state, start) : ImmutableHashSet<ObjectId>.Empty, _tracking,
+                selected is { } lost && _state.UnreachableCommits.Contains(lost) ? LostCommit.Find(_state, lost) : null, _events, _view));
         }
     }
 

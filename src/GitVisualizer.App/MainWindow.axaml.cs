@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
     private bool _isUpdatingOptions;
     private int _openCount;
     private double _detailsWidth = 340;
+    private double _eventsHeight = 120;
 
     public MainWindow() : this(null)
     {
@@ -38,6 +39,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         _store = store;
         _settings = store?.Load() ?? new AppSettings();
+        AnimationBox.ItemsSource = Enum.GetValues<AnimationSpeed>();
         ShowOptions();
 
         OpenButton.Click += async (_, _) => await ChooseFolderAsync();
@@ -52,14 +54,17 @@ public sealed partial class MainWindow : Window
         FitButton.Click += (_, _) => Graph.FitToWindow();
         ResetButton.Click += (_, _) => Graph.ResetView();
         foreach (var box in new[] { ObjectsBox, IndexBox, DanglingBox }) box.IsCheckedChanged += (_, _) => ApplyObjectOptions();
-        foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, EmailBox })
+        foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, EventsBox, EmailBox })
             box.IsCheckedChanged += (_, _) => ApplyViewOptions();
+        AnimationBox.SelectionChanged += (_, _) => ApplyViewOptions();
+        ViewButton.Flyout!.Opened += (_, _) => AnimationNote.IsVisible = Graph.PrefersReducedMotion();
 
         Graph.Selected += Select;
         Graph.SectionClicked += id => _session?.ExpandSectionAsync(id);
         Graph.TreeClicked += id => _session?.ToggleTreeAsync(id);
         Graph.MenuRequested += ShowMenu;
         Details.LinkClicked += selection => FollowLink(selection);
+        Events.SelectedEventChanged += Graph.Highlight;
         Details.CopyRequested += text => _ = CopyAsync(text);
         CopyNoticeButton.Click += (_, _) => _ = CopyAsync(NoticeText.Text ?? "");
         DismissButton.Click += (_, _) =>
@@ -117,6 +122,7 @@ public sealed partial class MainWindow : Window
         ObjectsBox.IsChecked = false;
         Graph.Show(null);
         Details.Show(null, null);
+        Events.Show([]);
         UpdateStatus();
         SaveSettings(_settings.WithRecent(session.RootDirectory));
         // Results of a repository that was closed in the meantime are ignored.
@@ -197,6 +203,8 @@ public sealed partial class MainWindow : Window
         TagsBox.IsChecked = !view.HiddenRefs.Contains(RefKind.Tag);
         OtherRefsBox.IsChecked = !view.HiddenRefs.Contains(RefKind.Other);
         DetailsBox.IsChecked = view.ShowDetails;
+        EventsBox.IsChecked = view.ShowEvents;
+        AnimationBox.SelectedItem = view.Animation;
         EmailBox.IsChecked = view.ShowEmail;
         _isUpdatingOptions = false;
         UpdateLayoutOptions();
@@ -213,6 +221,8 @@ public sealed partial class MainWindow : Window
             ShowUnreachable = UnreachableBox.IsChecked == true,
             HiddenRefs = [.. kinds.Where(kind => kind.Box.IsChecked != true).Select(kind => kind.Kind)],
             ShowDetails = DetailsBox.IsChecked == true,
+            ShowEvents = EventsBox.IsChecked == true,
+            Animation = AnimationBox.SelectedItem is AnimationSpeed speed ? speed : _settings.View.Animation,
             ShowEmail = EmailBox.IsChecked == true
         };
         SaveSettings(_settings with { View = view });
@@ -224,9 +234,13 @@ public sealed partial class MainWindow : Window
     {
         var view = _settings.View;
         var column = ContentGrid.ColumnDefinitions[2];
-        if (!view.ShowDetails && column.ActualWidth > 0) _detailsWidth = column.ActualWidth;
+        if (column.ActualWidth > 0) _detailsWidth = column.ActualWidth;
         Details.IsVisible = DetailsSplitter.IsVisible = view.ShowDetails;
         column.Width = new GridLength(view.ShowDetails ? _detailsWidth : 0);
+        var row = ContentGrid.RowDefinitions[2];
+        if (row.ActualHeight > 0) _eventsHeight = row.ActualHeight;
+        Events.IsVisible = EventsSplitter.IsVisible = view.ShowEvents;
+        row.Height = new GridLength(view.ShowEvents ? _eventsHeight : 0);
         // Objects are only arranged beside a vertical history.
         ObjectsBox.IsEnabled = IndexBox.IsEnabled = DanglingBox.IsEnabled = !view.IsHorizontal;
     }
@@ -296,6 +310,7 @@ public sealed partial class MainWindow : Window
         _content = content;
         Graph.Show(content);
         Details.Show(content, _session);
+        Events.Show(content.Events);
         UpdateStatus();
     }
 

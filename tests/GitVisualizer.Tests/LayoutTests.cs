@@ -36,6 +36,7 @@ public class LayoutTests(ITestOutputHelper output)
             IsComplete = true,
             Stashes = [],
             OtherWorktrees = [],
+            Log = [],
             Commits = byId,
             UnreachableCommits = [.. byId.Keys.Where(id => !reachable.Contains(id))],
             MissingCommits = [],

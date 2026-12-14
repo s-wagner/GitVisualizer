@@ -103,7 +103,7 @@ internal static class ObjectParser
         ObjectId.TryParse(Encoding.ASCII.GetString(hex), out var id) ? id : throw new CorruptDataException("Object id is invalid.");
 
     /// <summary>Format: name &lt;email&gt; seconds offset</summary>
-    private static Signature ParseSignature(string text)
+    public static Signature ParseSignature(string text)
     {
         var open = text.IndexOf('<');
         var close = text.LastIndexOf('>');
@@ -116,9 +116,15 @@ internal static class ObjectParser
     private static DateTimeOffset ParseTime(string? seconds, string? zone)
     {
         if (!long.TryParse(seconds, CultureInfo.InvariantCulture, out var value)) return DateTimeOffset.UnixEpoch;
-        // Damaged commits can contain any number, DateTimeOffset cannot.
-        value = Math.Clamp(value, -60_000_000_000, 250_000_000_000);
         _ = int.TryParse(zone, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var offset);
+        return CreateTime(value, offset);
+    }
+
+    /// <param name="offset">Time zone as written by Git, e.g. 130 for one and a half hours.</param>
+    public static DateTimeOffset CreateTime(long seconds, int offset)
+    {
+        // Damaged data can contain any number, DateTimeOffset cannot.
+        var value = Math.Clamp(seconds, -60_000_000_000, 250_000_000_000);
         var minutes = Math.Clamp(offset / 100 * 60 + offset % 100, -14 * 60, 14 * 60);
         return DateTimeOffset.FromUnixTimeSeconds(value).ToOffset(TimeSpan.FromMinutes(minutes));
     }

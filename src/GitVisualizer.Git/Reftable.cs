@@ -49,7 +49,7 @@ internal sealed class Reftable
     }
 
     /// <summary>Applies the content of this table to the result of the older tables.</summary>
-    public void AddTo(Dictionary<string, StoredRef> refs, Dictionary<(string RefName, ulong UpdateIndex), ObjectId> logs)
+    public void AddTo(Dictionary<string, StoredRef> refs, Dictionary<(string RefName, ulong UpdateIndex), LogEntry> logs)
     {
         ReadRefBlocks(refs);
 
@@ -119,7 +119,7 @@ internal sealed class Reftable
         }
     }
 
-    private void ReadLogBlocks(int position, Dictionary<(string, ulong), ObjectId> logs)
+    private void ReadLogBlocks(int position, Dictionary<(string, ulong), LogEntry> logs)
     {
         while (position < _end)
         {
@@ -137,7 +137,7 @@ internal sealed class Reftable
         }
     }
 
-    private void ReadLogRecords(ReadOnlySpan<byte> records, Dictionary<(string, ulong), ObjectId> logs)
+    private void ReadLogRecords(ReadOnlySpan<byte> records, Dictionary<(string, ulong), LogEntry> logs)
     {
         var reader = new ByteReader(records);
         byte[] key = [];
@@ -154,15 +154,16 @@ internal sealed class Reftable
                 continue;
             }
             if (type != 1) throw new CorruptDataException("Reftable contains an unknown record.");
-            reader.Bytes(_hashLength); // Old id.
-            var id = new ObjectId(reader.Bytes(_hashLength));
+            var oldId = new ObjectId(reader.Bytes(_hashLength));
+            var newId = new ObjectId(reader.Bytes(_hashLength));
             reader.Bytes(reader.Length()); // Name.
             reader.Bytes(reader.Length()); // E-mail address.
-            reader.OffsetVarInt(); // Time.
-            reader.UInt16(); // Time zone.
-            reader.Bytes(reader.Length()); // Message.
+            var seconds = reader.OffsetVarInt();
+            var when = ObjectParser.CreateTime(seconds, (short)reader.UInt16());
+            var message = Encoding.UTF8.GetString(reader.Bytes(reader.Length())).TrimEnd('\n');
             // Git keeps an entry with zero ids to mark an existing but empty log.
-            if (!id.IsZero) logs[(name, updateIndex)] = id;
+            if (!oldId.IsZero || !newId.IsZero)
+                logs[(name, updateIndex)] = new LogEntry(name, oldId.IsZero ? null : oldId, newId.IsZero ? null : newId, when, message);
         }
     }
 

@@ -21,6 +21,15 @@ internal sealed record RepositoryLocation(
 
     public bool IsLinkedWorktree => GitDirectory != CommonDirectory;
 
+    /// <summary>The Git directories of all worktrees with the prefix of their refs as used by Git. The opened one is the first.</summary>
+    public IEnumerable<(string GitDirectory, string Prefix)> ListWorktrees()
+    {
+        yield return (GitDirectory, "");
+        if (IsLinkedWorktree) yield return (CommonDirectory, "main-worktree/");
+        foreach (var worktree in GitFiles.List(Path.Combine(CommonDirectory, "worktrees")).OrderBy(entry => entry.Name, StringComparer.Ordinal))
+            if (worktree is DirectoryInfo && worktree.FullName != GitDirectory) yield return (worktree.FullName, $"worktrees/{worktree.Name}/");
+    }
+
     /// <summary>Searches the given directory and its parents for a repository.</summary>
     public static RepositoryLocation Find(string path)
     {
