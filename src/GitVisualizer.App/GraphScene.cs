@@ -344,7 +344,8 @@ internal sealed class GraphScene
         var width = double.IsFinite(text.MaxTextWidth) && text.MaxTextWidth > 0 ? Math.Max(text.MaxTextWidth, text.Width) : text.Width;
         var bounds = new Rect(position, new Size(width, text.Height));
         if (style is not null) bounds = bounds.Inflate(new Thickness(5, 1));
-        object? key = target is not null ? target : _owner is { } owner ? (owner, _ownerTextCount++) : null;
+        // The branch that does not exist yet has the same target as HEAD. With the first commit it becomes a normal branch.
+        object? key = style == UnbornStyle ? new RefSelection(_content.State.Head.Branch!) : target is not null ? target : _owner is { } owner ? (owner, _ownerTextCount++) : null;
         Labels.Add(new Label(key, _owner, text, position, bounds, style, target, target is not null && target == _content.Selection));
     }
 

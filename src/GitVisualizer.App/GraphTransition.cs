@@ -68,7 +68,7 @@ internal sealed class GraphTransition
     private static Dictionary<object, T> Index<T>(IEnumerable<T> elements, Func<T, object?> getKey)
     {
         var result = new Dictionary<object, T>();
-        // HEAD and the branch that does not exist yet have the same target.
+
         foreach (var element in elements)
             if (getKey(element) is { } key) result.TryAdd(key, element);
         return result;

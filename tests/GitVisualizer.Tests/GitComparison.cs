@@ -20,6 +20,7 @@ internal static class GitComparison
         CompareReachability(repository, state, objects);
         CompareTrees(repository, reader, objects);
         CompareIndex(repository, state);
+        CompareIndexContent(repository, reader, state);
         CompareDanglingObjects(repository, reader, state, objects);
         CompareTracking(repository, state);
         CompareChanges(repository, reader, state);
@@ -62,19 +63,52 @@ internal static class GitComparison
         {
             var parent = commit.Parents.IsEmpty ? null : state.Commits.GetValueOrDefault(commit.Parents[0]);
             string[] range = parent is null ? ["--root", commit.Id.ToString()] : [parent.Id.ToString(), commit.Id.ToString()];
-            var output = Encoding.UTF8.GetString(repository.GitBytes(["diff-tree", "-r", "-z", "-M100%", "--no-commit-id", "--name-status", .. range])).Split('\0');
-            var expected = new List<string>();
-            for (var i = 0; i + 1 < output.Length;)
-            {
-                var kind = output[i++][0];
-                expected.Add(kind == 'R' ? $"R {output[i++]} > {output[i++]}" : $"{(kind == 'T' ? 'M' : kind)} {output[i++]}");
-            }
+            var expected = ReadChanges(repository, ["diff-tree", "-r", "-z", "-M100%", "--no-commit-id", "--name-status", .. range]);
             var changes = TreeComparison.Compare(parent?.Tree, commit.Tree, reader.ReadTree);
             Assert.True(changes.IsComplete);
-            Assert.Equal(expected.Order(StringComparer.Ordinal), changes.Files
-                .Select(change => change.Kind == FileChangeKind.Renamed ? $"R {change.OldPath} > {change.Path}" : $"{change.Kind.ToString()[0]} {change.Path}")
-                .Order(StringComparer.Ordinal));
+            Assert.Equal(expected, changes.Files.Select(change => Format(change.Kind, change.Path, change.OldPath)).Order(StringComparer.Ordinal));
         }
+    }
+
+    private static IEnumerable<string> ReadChanges(TestRepository repository, string[] arguments)
+    {
+        var output = Encoding.UTF8.GetString(repository.GitBytes(arguments)).Split('\0');
+        var result = new List<string>();
+        for (var i = 0; i + 1 < output.Length;)
+        {
+            var kind = output[i++][0];
+            result.Add(kind == 'R' ? $"R {output[i++]} > {output[i++]}" : $"{(kind == 'T' ? 'M' : kind)} {output[i++]}");
+        }
+        return result.Order(StringComparer.Ordinal);
+    }
+
+    private static string Format(FileChangeKind kind, string path, string? oldPath) => kind switch
+    {
+        FileChangeKind.Renamed => $"R {oldPath} > {path}",
+        FileChangeKind.Conflicted => $"U {path}", // Git calls these files unmerged.
+        _ => $"{kind.ToString()[0]} {path}"
+    };
+
+    public static void CompareIndexContent(TestRepository repository, GitRepositoryReader reader, RepositoryState state)
+    {
+        var content = IndexContent.Create(state, reader.ReadTree);
+        if (state.Index is null)
+        {
+            Assert.Null(content);
+            return;
+        }
+        Assert.NotNull(content);
+        Assert.True(content.IsComplete);
+        Assert.Equal(ReadChanges(repository, ["diff", "--cached", "-z", "-M100%", "--name-status"]),
+            content.Changes.Select(change => Format(change.Kind, change.Path, change.OldPath)).Order(StringComparer.Ordinal));
+
+        var committed = state.Head.Target is null ? []
+            : Encoding.UTF8.GetString(repository.GitBytes(["ls-tree", "-r", "-z", "HEAD"])).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(committed.Order(StringComparer.Ordinal), content.Committed.Select(Describe).Order(StringComparer.Ordinal));
+        var changed = content.Changes.SelectMany(change => new[] { change.Path, change.OldPath }).ToHashSet();
+        Assert.Equal(content.Committed.Where(file => !changed.Contains(file.Path)), content.Unchanged);
+
+        static string Describe(FileEntry file) => $"{Convert.ToString(file.Mode, 8)} {(file.IsSubmodule ? "commit" : "blob")} {file.Id}\t{file.Path}";
     }
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);

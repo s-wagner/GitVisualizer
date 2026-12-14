@@ -15,11 +15,12 @@ internal sealed class IndexComparison
         {
             _readTree = readTree;
             var index = state.Index!.Value;
-            // An entry created with "git add --intent-to-add" does not contain any change yet.
-            _entries = index.Where(entry => entry is { Stage: 0, IntentToAdd: false }).DistinctBy(entry => entry.Path).ToDictionary(entry => entry.Path, entry => new Content(entry.Id, entry.Mode));
+            var files = new FileLister(readTree);
+            files.AddIndex(index);
+            _entries = files.TakeFiles().ToDictionary(file => file.Path, file => new Content(file.Id, file.Mode));
             Conflicts = index.Where(entry => entry.Stage > 0).Select(entry => entry.Path).ToHashSet();
             Tree = state.Head.Target is { } head ? state.Commits.GetValueOrDefault(head)?.Tree : null;
-            IsUsable = state.Head.Target is null || Tree is not null;
+            IsUsable = files.Unreadable.Count == 0 && (state.Head.Target is null || Tree is not null);
         }
 
         public bool IsUsable { get; }

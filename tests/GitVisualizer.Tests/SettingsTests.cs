@@ -16,7 +16,7 @@ public sealed class SettingsTests : IDisposable
         var settings = new AppSettings
         {
             RecentRepositories = ["/a/ümläut", "/b"],
-            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEvents = false, ShowEmail = true, Animation = AnimationSpeed.Slow, HiddenRefs = [RefKind.Tag, RefKind.Other] }
+            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEvents = false, ShowIndex = false, ShowUnchanged = true, ShowEmail = true, Animation = AnimationSpeed.Slow, HiddenRefs = [RefKind.Tag, RefKind.Other] }
         };
         Assert.Null(new SettingsStore(StoreDirectory).Save(settings));
         var loaded = new SettingsStore(StoreDirectory).Load();

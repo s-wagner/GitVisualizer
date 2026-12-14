@@ -2,7 +2,8 @@ using System.Collections.Immutable;
 
 namespace GitVisualizer.Core;
 
-public enum FileChangeKind { Added, Modified, Deleted, Renamed }
+/// <summary>Only the index can contain conflicts.</summary>
+public enum FileChangeKind { Added, Modified, Deleted, Renamed, Conflicted }
 
 /// <param name="OldPath">Only for renamed files.</param>
 public sealed record FileChange(FileChangeKind Kind, string Path, string? OldPath = null);
@@ -19,8 +20,8 @@ public sealed class TreeComparison
     private const int MaxDepth = 200;
 
     private readonly Func<ObjectId, Tree?> _readTree;
-    private readonly List<(string Path, TreeEntry Entry)> _added = [];
-    private readonly List<(string Path, TreeEntry Entry)> _deleted = [];
+    private readonly List<FileEntry> _added = [];
+    private readonly List<FileEntry> _deleted = [];
     private readonly List<FileChange> _changes = [];
     private bool _isComplete = true;
 
@@ -34,6 +35,21 @@ public sealed class TreeComparison
         comparison.CompareTrees(oldTree, newTree, "", 0);
         comparison.FindRenames();
         return new TreeChanges([.. comparison._changes.OrderBy(change => change.Path, StringComparer.Ordinal)], comparison._isComplete);
+    }
+
+    /// <summary>Compares two lists that contain every path only once.</summary>
+    internal static IReadOnlyList<FileChange> CompareFiles(IEnumerable<FileEntry> oldFiles, IEnumerable<FileEntry> newFiles)
+    {
+        var comparison = new TreeComparison(_ => null);
+        var remaining = oldFiles.ToDictionary(file => file.Path);
+        foreach (var file in newFiles)
+        {
+            if (!remaining.Remove(file.Path, out var old)) comparison._added.Add(file);
+            else if (old != file) comparison._changes.Add(new FileChange(FileChangeKind.Modified, file.Path));
+        }
+        comparison._deleted.AddRange(remaining.Values);
+        comparison.FindRenames();
+        return comparison._changes;
     }
 
     private void CompareTrees(ObjectId? oldId, ObjectId? newId, string prefix, int depth)
@@ -56,8 +72,8 @@ public sealed class TreeComparison
 
             var oldFile = oldEntry is { IsTree: false } ? oldEntry : null;
             var newFile = newEntry is { IsTree: false } ? newEntry : null;
-            if (oldFile is null && newFile is not null) _added.Add((path, newFile));
-            else if (oldFile is not null && newFile is null) _deleted.Add((path, oldFile));
+            if (oldFile is null && newFile is not null) _added.Add(new FileEntry(path, newFile.Id, newFile.Mode));
+            else if (oldFile is not null && newFile is null) _deleted.Add(new FileEntry(path, oldFile.Id, oldFile.Mode));
             else if (oldFile != newFile) _changes.Add(new FileChange(FileChangeKind.Modified, path));
         }
     }
@@ -78,12 +94,12 @@ public sealed class TreeComparison
     /// <summary>A file is only regarded as renamed if its content is unchanged.</summary>
     private void FindRenames()
     {
-        var candidates = _deleted.Where(file => !file.Entry.IsSubmodule).OrderBy(file => file.Path, StringComparer.Ordinal)
-            .GroupBy(file => file.Entry.Id).ToDictionary(group => group.Key, group => group.Select(file => file.Path).ToList());
+        var candidates = _deleted.Where(file => !file.IsSubmodule).OrderBy(file => file.Path, StringComparer.Ordinal)
+            .GroupBy(file => file.Id).ToDictionary(group => group.Key, group => group.Select(file => file.Path).ToList());
         var renamed = new HashSet<string>();
-        foreach (var (path, entry) in _added.OrderBy(file => file.Path, StringComparer.Ordinal))
+        foreach (var (path, id, _) in _added.OrderBy(file => file.Path, StringComparer.Ordinal))
         {
-            if (entry.IsSubmodule || !candidates.TryGetValue(entry.Id, out var paths) || paths.Count == 0)
+            if (!candidates.TryGetValue(id, out var paths) || paths.Count == 0)
             {
                 _changes.Add(new FileChange(FileChangeKind.Added, path));
                 continue;

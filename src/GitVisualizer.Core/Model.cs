@@ -123,6 +123,9 @@ public sealed record RepositoryState
     /// <summary>Entries sorted by path and stage, null if the repository has no index to show.</summary>
     public required ImmutableArray<IndexEntry>? Index { get; init; }
 
+    /// <summary>Reason why the index cannot be used. Null if it can be used or if the repository has none.</summary>
+    public required string? IndexProblem { get; init; }
+
     public required RepositoryOperations Operations { get; init; }
 
     /// <summary>Number of objects of any type, used to notice new or removed objects.</summary>
@@ -143,6 +146,7 @@ public sealed record RepositoryState
         && OtherWorktrees.SequenceEqual(other.OtherWorktrees)
         && Log.SequenceEqual(other.Log)
         && Problems.SequenceEqual(other.Problems)
+        && IndexProblem == other.IndexProblem
         && Index.HasValue == other.Index.HasValue
         && (Index is not { } index || index.SequenceEqual(other.Index!.Value))
         && Commits.Count == other.Commits.Count

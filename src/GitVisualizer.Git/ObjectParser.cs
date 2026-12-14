@@ -75,6 +75,8 @@ internal static class ObjectParser
                     throw new CorruptDataException("Tree entry has an invalid mode.");
                 mode = mode * 8 + digit - '0';
             }
+            // Early versions of Git stored further permissions of files. Like Git, only those for executing are used.
+            if ((mode & 0xF000) == 0x8000) mode = (mode & 0x40) != 0 ? 0x81ED : 0x81A4;
             var name = Encoding.UTF8.GetString(reader.Until(0));
             entries.Add(new TreeEntry(name, new ObjectId(reader.Bytes(id.Length)), mode));
         }

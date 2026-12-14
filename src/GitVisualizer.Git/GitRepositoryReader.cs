@@ -215,6 +215,8 @@ public sealed class GitRepositoryReader : IRepositoryReader
         var unreachable = commits.Keys.Where(id => !reachable.Contains(id)).ToImmutableHashSet();
         var missing = FindMissing(commits, commitRoots, roots.Shallow);
 
+        var (index, indexProblem) = ReadIndex(roots.Index, problems);
+
         return new RepositoryState
         {
             Head = head,
@@ -228,7 +230,8 @@ public sealed class GitRepositoryReader : IRepositoryReader
             UnreachableCommits = unreachable,
             MissingCommits = missing,
             ShallowCommits = roots.Shallow.Intersect(commits.Keys),
-            Index = ReadIndex(roots.Index, problems),
+            Index = index,
+            IndexProblem = indexProblem,
             Operations = roots.Operations,
             ObjectCount = objects?.Count ?? 0,
             Problems = [.. problems.Distinct()]
@@ -289,18 +292,18 @@ public sealed class GitRepositoryReader : IRepositoryReader
         return _commits = result.ToImmutable();
     }
 
-    private ImmutableArray<IndexEntry>? ReadIndex(byte[]? data, List<string> problems)
+    private (ImmutableArray<IndexEntry>? Index, string? Problem) ReadIndex(byte[]? data, List<string> problems)
     {
-        if (!_location.HasIndex) return null;
-        if (data is null) return [];
+        if (!_location.HasIndex) return (null, null);
+        if (data is null) return ([], null);
         try
         {
-            return IndexParser.Parse(data, _location.HashLength);
+            return (IndexParser.Parse(data, _location.HashLength), null);
         }
         catch (CorruptDataException e)
         {
             problems.Add($"index: {e.Message}");
-            return null;
+            return (null, e.Message);
         }
     }
 

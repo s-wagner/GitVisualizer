@@ -336,6 +336,7 @@ public class ReaderTests
 
     private static void ReadChanges(GitRepositoryReader reader, RepositoryState state)
     {
+        IndexContent.Create(state, reader.ReadTree);
         foreach (var commit in state.Commits.Values.Take(10))
             TreeComparison.Compare(commit.Parents.IsEmpty ? null : state.Commits.GetValueOrDefault(commit.Parents[0])?.Tree, commit.Tree, reader.ReadTree);
         foreach (var r in state.Refs)

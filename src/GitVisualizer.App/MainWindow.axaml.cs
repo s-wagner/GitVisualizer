@@ -27,7 +27,7 @@ public sealed partial class MainWindow : Window
     private bool _isUpdatingOptions;
     private int _openCount;
     private double _detailsWidth = 340;
-    private double _eventsHeight = 120;
+    private readonly Dictionary<Control, GridLength> _panelHeights = [];
 
     public MainWindow() : this(null)
     {
@@ -54,8 +54,9 @@ public sealed partial class MainWindow : Window
         FitButton.Click += (_, _) => Graph.FitToWindow();
         ResetButton.Click += (_, _) => Graph.ResetView();
         foreach (var box in new[] { ObjectsBox, IndexBox, DanglingBox }) box.IsCheckedChanged += (_, _) => ApplyObjectOptions();
-        foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, EventsBox, EmailBox })
+        foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, FilesBox, EventsBox, EmailBox })
             box.IsCheckedChanged += (_, _) => ApplyViewOptions();
+        Files.ShowUnchangedChanged += ApplyViewOptions;
         AnimationBox.SelectionChanged += (_, _) => ApplyViewOptions();
         ViewButton.Flyout!.Opened += (_, _) => AnimationNote.IsVisible = Graph.PrefersReducedMotion();
 
@@ -122,6 +123,7 @@ public sealed partial class MainWindow : Window
         ObjectsBox.IsChecked = false;
         Graph.Show(null);
         Details.Show(null, null);
+        Files.Show(null);
         Events.Show([]);
         UpdateStatus();
         SaveSettings(_settings.WithRecent(session.RootDirectory));
@@ -203,6 +205,8 @@ public sealed partial class MainWindow : Window
         TagsBox.IsChecked = !view.HiddenRefs.Contains(RefKind.Tag);
         OtherRefsBox.IsChecked = !view.HiddenRefs.Contains(RefKind.Other);
         DetailsBox.IsChecked = view.ShowDetails;
+        FilesBox.IsChecked = view.ShowIndex;
+        Files.ShowUnchanged = view.ShowUnchanged;
         EventsBox.IsChecked = view.ShowEvents;
         AnimationBox.SelectedItem = view.Animation;
         EmailBox.IsChecked = view.ShowEmail;
@@ -221,6 +225,8 @@ public sealed partial class MainWindow : Window
             ShowUnreachable = UnreachableBox.IsChecked == true,
             HiddenRefs = [.. kinds.Where(kind => kind.Box.IsChecked != true).Select(kind => kind.Kind)],
             ShowDetails = DetailsBox.IsChecked == true,
+            ShowIndex = FilesBox.IsChecked == true,
+            ShowUnchanged = Files.ShowUnchanged,
             ShowEvents = EventsBox.IsChecked == true,
             Animation = AnimationBox.SelectedItem is AnimationSpeed speed ? speed : _settings.View.Animation,
             ShowEmail = EmailBox.IsChecked == true
@@ -237,12 +243,33 @@ public sealed partial class MainWindow : Window
         if (column.ActualWidth > 0) _detailsWidth = column.ActualWidth;
         Details.IsVisible = DetailsSplitter.IsVisible = view.ShowDetails;
         column.Width = new GridLength(view.ShowDetails ? _detailsWidth : 0);
-        var row = ContentGrid.RowDefinitions[2];
-        if (row.ActualHeight > 0) _eventsHeight = row.ActualHeight;
-        Events.IsVisible = EventsSplitter.IsVisible = view.ShowEvents;
-        row.Height = new GridLength(view.ShowEvents ? _eventsHeight : 0);
+        ArrangeBottomPanels();
         // Objects are only arranged beside a vertical history.
         ObjectsBox.IsEnabled = IndexBox.IsEnabled = DanglingBox.IsEnabled = !view.IsHorizontal;
+    }
+
+    /// <summary>
+    /// Every splitter changes the rows above and below it, so there must not be an empty row between the visible panels.
+    /// All heights are proportions, therefore the graph keeps its share in a small window.
+    /// </summary>
+    private void ArrangeBottomPanels()
+    {
+        // A bare repository has no index.
+        var showFiles = _settings.View.ShowIndex && _content is not { Files: null };
+        (Control Panel, GridSplitter Splitter, bool IsVisible)[] panels = [(Files, FilesSplitter, showFiles), (Events, EventsSplitter, _settings.View.ShowEvents)];
+        var rows = ContentGrid.RowDefinitions;
+        foreach (var (panel, _, _) in panels.Where(item => item.Panel.IsVisible)) _panelHeights[panel] = rows[Grid.GetRow(panel)].Height;
+        var next = 1;
+        foreach (var (panel, splitter, isVisible) in panels)
+        {
+            panel.IsVisible = splitter.IsVisible = isVisible;
+            if (!isVisible) continue;
+            Grid.SetRow(splitter, next);
+            Grid.SetRow(panel, next + 1);
+            rows[next + 1].Height = _panelHeights[panel];
+            next += 2;
+        }
+        for (; next < rows.Count; next += 2) rows[next + 1].Height = new GridLength(0);
     }
 
     private void ApplyObjectOptions() =>
@@ -308,8 +335,10 @@ public sealed partial class MainWindow : Window
     private void Show(GraphContent content)
     {
         _content = content;
+        ArrangeBottomPanels();
         Graph.Show(content);
         Details.Show(content, _session);
+        Files.Show(content);
         Events.Show(content.Events);
         UpdateStatus();
     }

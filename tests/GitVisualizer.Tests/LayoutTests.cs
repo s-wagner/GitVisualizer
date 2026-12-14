@@ -42,6 +42,7 @@ public class LayoutTests(ITestOutputHelper output)
             MissingCommits = [],
             ShallowCommits = [],
             Index = [],
+            IndexProblem = null,
             Operations = RepositoryOperations.None,
             ObjectCount = byId.Count,
             Problems = []

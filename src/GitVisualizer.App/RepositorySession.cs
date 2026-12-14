@@ -10,6 +10,7 @@ namespace GitVisualizer.App;
 /// <param name="Tracking">Distance to the upstream by full name of the branch.</param>
 /// <param name="LostCommit">What the reflog knows about the selected commit, null if the commit is reachable.</param>
 /// <param name="Events">Observed changes, the newest first.</param>
+/// <param name="Files">Index and last commit, null if the repository has no index.</param>
 public sealed record GraphContent(
     RepositoryState State,
     HistoryLayout History,
@@ -20,6 +21,7 @@ public sealed record GraphContent(
     ImmutableDictionary<string, Tracking> Tracking,
     LostCommit? LostCommit,
     ImmutableArray<RepositoryEvent> Events,
+    IndexContent? Files,
     ViewOptions View);
 
 /// <summary>Display options for the objects beside the commits.</summary>
@@ -42,6 +44,7 @@ public sealed class RepositorySession : IAsyncDisposable
     private HistoryLayout? _history;
     private ImmutableDictionary<string, Tracking> _tracking = ImmutableDictionary<string, Tracking>.Empty;
     private ImmutableArray<RepositoryEvent> _events = [];
+    private IndexContent? _files;
     private Selection? _selection;
     private ImmutableHashSet<ObjectId> _expandedCommits = [];
     private ImmutableHashSet<ObjectId> _expandedTrees = [];
@@ -58,6 +61,8 @@ public sealed class RepositorySession : IAsyncDisposable
             // While unreachable commits are still searched, it is unknown which commits are new.
             if (_state is { IsComplete: true } previous && state.IsComplete)
                 _events = [.. StateComparison.Compare(previous, state, _reader.ReadTree, DateTimeOffset.Now).Reverse().Concat(_events).Take(MaxEvents)];
+            // The same object tells the view that there is nothing to update.
+            if (_state is null || !HaveSameFiles(_state, state) || _files is { IsComplete: false }) _files = IndexContent.Create(state, _reader.ReadTree);
             _state = state;
             _tracking = Ancestry.GetTracking(state);
             if (_selection?.IsValid(state) == false) _selection = null;
@@ -132,6 +137,10 @@ public sealed class RepositorySession : IAsyncDisposable
 
     public Task<TagObject?> ReadTagAsync(ObjectId id) => Task.Run(() => _reader.ReadTag(id));
 
+    private static bool HaveSameFiles(RepositoryState a, RepositoryState b) =>
+        a.Head.Target == b.Head.Target && a.IndexProblem == b.IndexProblem && a.Index.HasValue == b.Index.HasValue
+        && (a.Index is not { } index || index.SequenceEqual(b.Index!.Value));
+
     /// <summary>The selected commit must not be hidden in a collapsed section.</summary>
     private void ExpandSelection()
     {
@@ -180,7 +189,7 @@ public sealed class RepositorySession : IAsyncDisposable
             ContentChanged?.Invoke(new GraphContent(
                 _state, _history, ObjectLayout.Create(_history, objectSelection, _reader.ReadTree), _selection, selected,
                 selected is { } start ? Ancestry.Find(_state, start) : ImmutableHashSet<ObjectId>.Empty, _tracking,
-                selected is { } lost && _state.UnreachableCommits.Contains(lost) ? LostCommit.Find(_state, lost) : null, _events, _view));
+                selected is { } lost && _state.UnreachableCommits.Contains(lost) ? LostCommit.Find(_state, lost) : null, _events, _files, _view));
         }
     }
 

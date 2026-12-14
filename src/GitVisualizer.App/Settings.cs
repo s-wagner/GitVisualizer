@@ -15,6 +15,12 @@ public sealed record ViewOptions
     public bool ShowUnreachable { get; init; } = true;
     public bool ShowDetails { get; init; } = true;
     public bool ShowEvents { get; init; } = true;
+
+    /// <summary>Displays the index beside the last commit.</summary>
+    public bool ShowIndex { get; init; } = true;
+
+    /// <summary>The index also lists files that are the same as in the last commit.</summary>
+    public bool ShowUnchanged { get; init; }
     public bool ShowEmail { get; init; }
     public AnimationSpeed Animation { get; init; } = AnimationSpeed.Normal;
     public ImmutableHashSet<RefKind> HiddenRefs { get; init; } = [];
@@ -70,6 +76,8 @@ public sealed class SettingsStore(string directory)
                 ShowUnreachable = GetBool(view, "showUnreachable", defaults.ShowUnreachable),
                 ShowDetails = GetBool(view, "showDetails", defaults.ShowDetails),
                 ShowEvents = GetBool(view, "showEvents", defaults.ShowEvents),
+                ShowIndex = GetBool(view, "showIndex", defaults.ShowIndex),
+                ShowUnchanged = GetBool(view, "showUnchanged", defaults.ShowUnchanged),
                 ShowEmail = GetBool(view, "showEmail", defaults.ShowEmail),
                 Animation = GetString(Get<JsonValue>(view, "animation")) is { } name && Enum.IsDefined(typeof(AnimationSpeed), name)
                     ? Enum.Parse<AnimationSpeed>(name) : defaults.Animation,
@@ -111,6 +119,8 @@ public sealed class SettingsStore(string directory)
                 ["showUnreachable"] = settings.View.ShowUnreachable,
                 ["showDetails"] = settings.View.ShowDetails,
                 ["showEvents"] = settings.View.ShowEvents,
+                ["showIndex"] = settings.View.ShowIndex,
+                ["showUnchanged"] = settings.View.ShowUnchanged,
                 ["showEmail"] = settings.View.ShowEmail,
                 ["animation"] = settings.View.Animation.ToString(),
                 ["hiddenRefs"] = new JsonArray([.. settings.View.HiddenRefs.Order().Select(kind => (JsonNode)kind.ToString())])

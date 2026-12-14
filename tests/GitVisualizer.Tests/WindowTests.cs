@@ -342,6 +342,156 @@ public class WindowTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ShowsIndexAndLastCommit()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        var bare = repository.At(Path.Combine(repository.BaseDirectory, "bare.git"));
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow { Width = 1000, Height = 700 };
+            window.Show();
+            var view = window.FindControl<IndexView>("Files")!;
+            view.PrefersReducedMotion = () => false;
+            string[] Index() => [.. view.IndexList.Rows.Select(row => row.IsTitle ? $"[{row.Text}]" : $"{row.Status} {row.Text} {row.Note}".Trim())];
+            string[] Commit() => [.. view.CommitList.Rows.Select(row => $"{row.Text} {row.Note}".Trim())];
+            void PressKey(PhysicalKey key) => window.KeyPressQwerty(key, RawInputModifiers.None);
+
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => view.AllText.Contains("Nothing staged"));
+            Assert.Contains("New and changed files appear here only after git add.", view.AllText);
+            GetGraph(window).PrefersReducedMotion = () => false;
+            Assert.Contains("No commits yet", view.AllText);
+            TakePicture(window, "50-nothing-staged");
+
+            repository.Write("main.c", "1\n");
+            repository.Write("notes.txt", "1\n");
+            repository.Git("add", ".");
+            await WaitUntilAsync(() => Index().Length == 2);
+            Assert.Equal(["Added main.c", "Added notes.txt"], Index());
+            Assert.DoesNotContain("Nothing staged", view.AllText);
+            Assert.True(view.IndexList.IsMarking);
+            Assert.False(GetGraph(window).IsInTransition);
+            TakePicture(window, "51-staged");
+            repository.Git("commit", "-q", "-m", "First");
+            await WaitUntilAsync(() => Commit().Length == 2);
+            Assert.Equal(["[Nothing staged]"], Index());
+            Assert.All(view.CommitList.Rows, row => Assert.True(row.IsMarked));
+            Assert.Contains("First  (2 files)", view.AllText);
+            TakePicture(window, "52-committed");
+
+            // Only the changed file is emphasized, and not for long.
+            repository.Write("main.c", "2\n");
+            repository.Git("mv", "notes.txt", "docs.txt");
+            repository.Git("commit", "-q", "-a", "-m", "Second");
+            await WaitUntilAsync(() => Commit().Contains("docs.txt"));
+            await WaitUntilAsync(() => !view.CommitList.IsMarking);
+            repository.Write("main.c", "3\n");
+            repository.Git("add", ".");
+            await WaitUntilAsync(() => Index().FirstOrDefault() == "Modified main.c");
+            view.GetVisualDescendants().OfType<CheckBox>().Single().IsChecked = true;
+            await WaitUntilAsync(() => Index().Length == 3);
+            Assert.Equal(["Modified main.c", "[Same content as in the last commit]", "docs.txt"], Index());
+            repository.Git("commit", "-q", "-m", "Third");
+            await WaitUntilAsync(() => Index().FirstOrDefault() == "[Nothing staged]");
+            Assert.Equal(["main.c"], view.CommitList.Rows.Where(row => row.IsMarked).Select(row => row.Text));
+
+            repository.Git("switch", "-q", "-c", "other");
+            repository.Commit("On other", "main.c");
+            repository.Git("switch", "-q", "main");
+            repository.Commit("On main", "main.c");
+            repository.GitMayFail("merge", "-q", "other");
+            await WaitUntilAsync(() => Index().FirstOrDefault() == "Conflicted main.c");
+            TakePicture(window, "53-conflict");
+            repository.Git("merge", "--abort");
+
+            // Many files are grouped by folders.
+            for (var i = 0; i < 250; i++) repository.Write($"src/part{i % 3}/file{i:000}.c", $"{i}\n");
+            repository.Git("add", ".");
+            await WaitUntilAsync(() => Index().FirstOrDefault() == "src/ 250 added");
+            repository.Git("commit", "-q", "-m", "Many files");
+            await WaitUntilAsync(() => Commit().FirstOrDefault() == "src/ 250 files");
+            Assert.Equal(["src/ 250 files", "docs.txt", "main.c"], Commit());
+            Assert.Equal(["[Nothing staged]", "[Same content as in the last commit]", "src/ 250 files", "docs.txt", "main.c"], Index());
+            var list = view.CommitList.GetVisualDescendants().OfType<ListBox>().Single();
+            TakePicture(window, "54-folders");
+            var folder = list.ContainerFromIndex(0)!;
+            var position = folder.TranslatePoint(new Point(30, folder.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(position, MouseButton.Left);
+            window.MouseUp(position, MouseButton.Left);
+            Assert.Equal(["src/ 250 files", "part0/ 84 files", "part1/ 83 files", "part2/ 83 files", "docs.txt", "main.c"], Commit());
+            TakePicture(window, "55-expanded");
+            // The same with the keyboard.
+            PressKey(PhysicalKey.ArrowDown);
+            PressKey(PhysicalKey.Enter);
+            Assert.Equal(6 + 84, Commit().Length);
+            TakePicture(window, "56-expanded-with-keyboard");
+            PressKey(PhysicalKey.Enter);
+            Assert.Equal(6, Commit().Length);
+
+            // A single change stays visible although the files are grouped, and the folders stay expanded.
+            repository.Write("src/part1/file001.c", "changed\n");
+            repository.Git("add", ".");
+            await WaitUntilAsync(() => Index()[0] == "Modified src/part1/file001.c");
+            repository.Git("commit", "-q", "-m", "One file");
+            await WaitUntilAsync(() => view.AllText.Contains("One file"));
+            Assert.Equal(["src/", "part1/"], view.CommitList.Rows.Where(row => row.IsMarked).Select(row => row.Text));
+            TakePicture(window, "57-marked-folders");
+
+            repository.Git("update-index", "--split-index");
+            await WaitUntilAsync(() => view.AllText.Contains("The index cannot be displayed. A split index is not supported."));
+            Assert.Equal(6, Commit().Length);
+            repository.Git("update-index", "--no-split-index");
+            await WaitUntilAsync(() => view.AllText.Contains("Nothing staged"));
+
+            // The splitter between two panels must work in every combination of visible panels.
+            var grid = window.FindControl<Grid>("ContentGrid")!;
+            var events = window.FindControl<EventsView>("Events")!;
+            var graph = GetGraph(window);
+            Drag("FilesSplitter", -60);
+            var (graphHeight, eventsHeight) = (graph.Bounds.Height, events.Bounds.Height);
+            FindBox(window, "FilesBox").IsChecked = false;
+            window.UpdateLayout();
+            Assert.False(view.IsVisible);
+            Drag("EventsSplitter", -50);
+            TakePicture(window, "58-without-index");
+            FindBox(window, "EventsBox").IsChecked = false;
+            window.UpdateLayout();
+            Assert.Equal(grid.Bounds.Height, graph.Bounds.Height);
+            FindBox(window, "EventsBox").IsChecked = true;
+            FindBox(window, "FilesBox").IsChecked = true;
+            window.UpdateLayout();
+            Assert.True(events.Bounds.Height > eventsHeight && graph.Bounds.Height < graphHeight);
+            Assert.Equal(grid.Bounds.Height, view.Bounds.Height + events.Bounds.Height + graph.Bounds.Height + 10, 3.0);
+
+            // At the smallest size everything keeps its share.
+            (window.Width, window.Height) = (640, 400);
+            TakePicture(window, "59-small");
+            Assert.True(graph.Bounds.Height > 80 && events.Bounds.Height > 20);
+
+            repository.Git("clone", "-q", "--bare", repository.Root, bare.Root);
+            await window.OpenAsync(bare.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("unreachable"));
+            Assert.False(view.IsVisible);
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => view.IsVisible && Commit().Length == 3);
+            Assert.False(view.CommitList.IsMarking);
+            window.Close();
+
+            void Drag(string name, double distance)
+            {
+                var splitter = window.FindControl<GridSplitter>(name)!;
+                var start = splitter.TranslatePoint(new Point(200, 2), window)!.Value;
+                var before = graph.Bounds.Height;
+                window.MouseDown(start, MouseButton.Left);
+                window.MouseMove(start + new Vector(0, distance));
+                window.MouseUp(start + new Vector(0, distance), MouseButton.Left);
+                window.UpdateLayout();
+                Assert.Equal(before + distance, graph.Bounds.Height, 2.0);
+            }
+        });
+    }
+
+    [Fact]
     public async Task SwitchesBetweenRepositoriesAndKeepsSettings()
     {
         using var first = TestRepository.Create(GitExecutable.All[0]);
