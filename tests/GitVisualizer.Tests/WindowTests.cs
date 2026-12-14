@@ -4,9 +4,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using GitVisualizer.App;
+using GitVisualizer.Core;
 using GitVisualizer.Git;
 
 namespace GitVisualizer.Tests;
@@ -36,6 +38,22 @@ public class WindowTests(ITestOutputHelper output)
 
     private static string GetStatus(MainWindow window) => window.FindControl<TextBlock>("StatusText")!.Text ?? "";
 
+    private static string GetNotice(MainWindow window) => window.FindControl<SelectableTextBlock>("NoticeText")!.Text ?? "";
+
+    private static GraphView GetGraph(MainWindow window) => window.FindControl<GraphView>("Graph")!;
+
+    private static DetailsView GetDetails(MainWindow window) => window.FindControl<DetailsView>("Details")!;
+
+    private static void Click(MainWindow window, Point positionInGraph)
+    {
+        var position = GetGraph(window).TranslatePoint(positionInGraph, window)!.Value;
+        window.MouseDown(position, MouseButton.Left);
+        window.MouseUp(position, MouseButton.Left);
+    }
+
+    /// <summary>The boxes are in a flyout that is not part of the window until it is opened.</summary>
+    private static CheckBox FindBox(MainWindow window, string name) => window.FindControl<CheckBox>(name)!;
+
     private static byte[] TakePicture(MainWindow window, string name)
     {
         Dispatcher.UIThread.RunJobs();
@@ -55,8 +73,9 @@ public class WindowTests(ITestOutputHelper output)
         {
             var window = new MainWindow { Width = 1400, Height = 620 };
             window.Show();
+            FindBox(window, "DetailsBox").IsChecked = false; // The objects need the space.
             await window.OpenAsync(repository.BaseDirectory);
-            Assert.Contains("not inside a Git repository", GetStatus(window));
+            Assert.Contains("not inside a Git repository", GetNotice(window));
             await window.OpenAsync(repository.Root);
             await WaitUntilAsync(() => GetStatus(window).Contains("No commits yet"));
 
@@ -115,6 +134,198 @@ public class WindowTests(ITestOutputHelper output)
         }, CancellationToken.None);
     }
 
+    private static Task RunAsync(Func<Task> action) => Session.Value.Dispatch(async () =>
+    {
+        await action();
+        return true; // With a result, the dispatcher waits for the end of the task.
+    }, CancellationToken.None);
+
+    [Fact]
+    public async Task ShowsRefsDetailsAndArrangements()
+    {
+        using var origin = TestRepository.Create(GitExecutable.All[0]);
+        for (var i = 1; i <= 9; i++) origin.Commit($"Commit {i}", $"file{i}.txt");
+        var repository = origin.At(Path.Combine(origin.BaseDirectory, "clone"));
+        origin.Git("clone", "-q", origin.Root, repository.Root);
+        repository.Git("tag", "light");
+        repository.Git("tag", "-a", "v1.0", "-m", "First version");
+        repository.Git("tag", "a-tree", "HEAD^{tree}");
+        repository.Git("switch", "-q", "-c", "feature/with-a-very-long-name");
+        repository.Git("mv", "file1.txt", "renamed.txt");
+        var feature = repository.Commit("Rename a file", "new.txt");
+        repository.Git("switch", "-q", "main");
+        repository.Commit("Local work");
+        var merge = repository.Git("merge", "-q", "--no-ff", "-m", "Merge feature", "feature/with-a-very-long-name") + repository.Git("rev-parse", "HEAD");
+        repository.Write("file.txt", "stashed\n");
+        repository.Git("stash", "push", "-q", "-m", "Not finished");
+        var linked = repository.At(Path.Combine(origin.BaseDirectory, "linked"));
+        repository.Git("worktree", "add", "-q", "--detach", linked.Root, "HEAD~1");
+        var lost = repository.Commit("Lost");
+        repository.Git("reset", "-q", "--hard", "HEAD~1");
+
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow { Width = 1300, Height = 620 };
+            window.Show();
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("1 unreachable"));
+            var graph = GetGraph(window);
+            var details = GetDetails(window);
+            Assert.Contains("a-tree", GetStatus(window));
+            TakePicture(window, "10-refs");
+
+            Click(window, graph.FindLabel(new RefSelection("refs/heads/main"))!.Value.Center);
+            await WaitUntilAsync(() => details.AllText.Contains("Branch main"));
+            Assert.Contains("3 commits ahead.", details.AllText);
+            Assert.Contains("last known state of the remote", details.AllText);
+            TakePicture(window, "11-branch");
+
+            Click(window, graph.FindCommit(Core.ObjectId.Parse(merge))!.Value);
+            await WaitUntilAsync(() => details.AllText.Contains("new.txt"));
+            Assert.Contains("file1.txt → renamed.txt", details.AllText);
+            Assert.Contains("first parent", details.AllText);
+            Assert.DoesNotContain("ada@example.com", details.AllText);
+            FindBox(window, "EmailBox").IsChecked = true;
+            await WaitUntilAsync(() => details.AllText.Contains("ada@example.com"));
+            TakePicture(window, "12-merge");
+
+            details.FollowLink($"{feature[..7]} Rename a file");
+            await WaitUntilAsync(() => details.AllText.Contains(feature));
+            Assert.Contains(Core.ObjectId.Parse(feature), graph.Content!.Ancestors);
+            Assert.DoesNotContain(Core.ObjectId.Parse(merge), graph.Content!.Ancestors);
+
+            var copy = details.GetVisualDescendants().OfType<Button>().First(button => button.Content as string == "Copy hash");
+            copy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            string? copied = null;
+            for (var i = 0; i < 100 && copied != feature; i++)
+            {
+                await Task.Delay(20);
+                copied = await window.Clipboard!.TryGetTextAsync();
+            }
+            Assert.Equal(feature, copied);
+
+            Click(window, graph.FindLabel(new RefSelection("refs/tags/v1.0"))!.Value.Center);
+            await WaitUntilAsync(() => details.AllText.Contains("First version"));
+            Click(window, graph.FindLabel(new HeadSelection("linked"))!.Value.Center);
+            await WaitUntilAsync(() => details.AllText.Contains("HEAD of worktree linked"));
+            Click(window, graph.FindCommit(graph.Content!.State.Stashes[0])!.Value);
+            await WaitUntilAsync(() => details.AllText.Contains("Stash entry 0"));
+
+            // Collapsed commits become visible again if they are selected.
+            FindBox(window, "CollapseBox").IsChecked = true;
+            await WaitUntilAsync(() => graph.Content!.History.Nodes.Any(node => node.Kind == Core.CommitNodeKind.Section));
+            var section = graph.Content!.History.Nodes.Single(node => node.Kind == Core.CommitNodeKind.Section);
+            TakePicture(window, "13-collapsed");
+            Click(window, graph.FindCommit(section.Commit.Id)!.Value);
+            await WaitUntilAsync(() => graph.Content!.History.Nodes.All(node => node.Kind != Core.CommitNodeKind.Section));
+
+            foreach (var name in new[] { "TagsBox", "UnreachableBox" }) FindBox(window, name).IsChecked = false;
+            await WaitUntilAsync(() => graph.FindLabel(new RefSelection("refs/tags/v1.0")) is null && graph.FindCommit(Core.ObjectId.Parse(lost)) is null);
+            foreach (var name in new[] { "TagsBox", "UnreachableBox", "HorizontalBox" }) FindBox(window, name).IsChecked = true;
+            await WaitUntilAsync(() => graph.Content!.View.IsHorizontal && graph.FindCommit(Core.ObjectId.Parse(lost)) is not null);
+            // The newest commit is on the right.
+            var nodes = graph.Content!.History.Nodes;
+            Assert.True(graph.FindCommit(nodes[0].Commit.Id)!.Value.X > graph.FindCommit(nodes[^1].Commit.Id)!.Value.X);
+            Assert.InRange(graph.FindCommit(nodes[0].Commit.Id)!.Value.X, 0, graph.Bounds.Width);
+            Click(window, graph.FindCommit(Core.ObjectId.Parse(merge))!.Value);
+            await WaitUntilAsync(() => details.AllText.Contains(merge));
+            TakePicture(window, "14-horizontal");
+            graph.FitToWindow();
+            TakePicture(window, "15-horizontal-fit");
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public async Task SwitchesBetweenRepositoriesAndKeepsSettings()
+    {
+        using var first = TestRepository.Create(GitExecutable.All[0]);
+        first.Commit("In the first");
+        var second = first.At(Path.Combine(first.BaseDirectory, "second"));
+        first.Git("clone", "-q", first.Root, second.Root);
+        second.Commit("In the second");
+        var store = new SettingsStore(Path.Combine(first.BaseDirectory, ".gitvisualizer"));
+
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow(store) { Width = 1000, Height = 500 };
+            window.Show();
+            await window.OpenAsync(first.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("1 commit, 0"));
+            FindBox(window, "TagsBox").IsChecked = false;
+            await window.OpenAsync(second.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("2 commits, 0"));
+
+            // Changes of the first repository have no effect any more.
+            first.Commit("Not displayed");
+            first.Commit("Not displayed either");
+            second.Commit("Displayed");
+            await WaitUntilAsync(() => GetStatus(window).Contains("3 commits, 0"));
+            Assert.Contains(GetGraph(window).Content!.State.Commits.Values, commit => commit.Subject == "Displayed");
+
+            // The current repository stays open if another one cannot be opened.
+            var pathBox = window.FindControl<TextBox>("PathBox")!;
+            pathBox.Text = Path.Combine(first.BaseDirectory, "missing");
+            pathBox.Focus();
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            await WaitUntilAsync(() => GetNotice(window).Contains("does not exist"));
+            pathBox.Text = second.Root;
+            Assert.Contains("3 commits", GetStatus(window));
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            await WaitUntilAsync(() => GetNotice(window).Length == 0 && GetStatus(window).Contains("3 commits, 0"));
+
+            // The latest request wins even if the others take longer.
+            await Task.WhenAll(window.OpenAsync(second.Root), window.OpenAsync(first.Root), window.OpenAsync(second.Root), window.OpenAsync(first.Root));
+            await WaitUntilAsync(() => GetStatus(window).Contains("3 commits, 0"));
+            Assert.Contains(GetGraph(window).Content!.State.Commits.Values, commit => commit.Subject == "Not displayed");
+
+            Directory.Move(second.Root, second.Root + "-moved");
+            var button = window.FindControl<Button>("RecentButton")!;
+            button.Flyout!.ShowAt(button);
+            var panel = window.FindControl<StackPanel>("RecentPanel")!;
+            await WaitUntilAsync(() => panel.Children.Count == 2 && panel.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "not found" && text.IsVisible));
+            TakePicture(window, "16-recent");
+            window.Close();
+        });
+
+        var settings = store.Load();
+        Assert.Equal([first.Root, second.Root], settings.RecentRepositories);
+        Assert.Equal([Core.RefKind.Tag], settings.View.HiddenRefs);
+    }
+
+    [Fact]
+    public async Task EmptyDeletedAndDamagedRepositories()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow { Width = 1000, Height = 400 };
+            window.Show();
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("No commits yet"));
+            Click(window, GetGraph(window).FindLabel(new HeadSelection(null))!.Value.Center);
+            await WaitUntilAsync(() => GetDetails(window).AllText.Contains("does not exist yet"));
+            TakePicture(window, "17-empty");
+
+            for (var i = 0; i < 3; i++) repository.Commit($"Commit {i}");
+            await WaitUntilAsync(() => GetStatus(window).Contains("3 commits, 0"));
+            var middle = repository.Git("rev-parse", "HEAD~1");
+            var file = new FileInfo(Path.Combine(repository.Root, ".git", "objects", middle[..2], middle[2..])) { IsReadOnly = false };
+            file.Delete();
+            await WaitUntilAsync(() => GetGraph(window).Content!.State.MissingCommits.Count == 1);
+            Click(window, GetGraph(window).FindCommit(Core.ObjectId.Parse(repository.Git("rev-parse", "HEAD")))!.Value);
+            await WaitUntilAsync(() => GetDetails(window).AllText.Contains("because the parent is missing"));
+            TakePicture(window, "18-missing");
+
+            var git = Path.Combine(repository.Root, ".git");
+            foreach (var item in new DirectoryInfo(git).EnumerateFiles("*", SearchOption.AllDirectories)) item.IsReadOnly = false;
+            Directory.Delete(git, recursive: true);
+            await WaitUntilAsync(() => GetNotice(window).Contains("no longer exists"));
+            Assert.NotEmpty(GetGraph(window).Content!.History.Nodes);
+            window.Close();
+        });
+    }
+
     /// <summary>Reference repository of the specification: 1,000 commits, 50 refs and 1,000 files.</summary>
     private static TestRepository CreateReferenceRepository(bool asSingleFiles)
     {
@@ -134,6 +345,13 @@ public class WindowTests(ITestOutputHelper output)
         repository.GitBytes(["-c", $"fastimport.unpackLimit={(asSingleFiles ? 100_000 : 1)}", "fast-import", "--quiet", "--force"], script.ToString());
         repository.Git("reset", "-q", "--hard");
         for (var i = 0; i < 10; i++) repository.Git("tag", $"tag{i}", $"HEAD~{i * 20}");
+        if (asSingleFiles)
+        {
+            // So many single files only exist if the commits were created here one after the other. Git then also writes a reflog.
+            var ids = repository.Git("rev-list", "--all", "--reverse").Split('\n');
+            File.WriteAllLines(Path.Combine(repository.Root, ".git", "logs", "HEAD"),
+                ids.Select((id, i) => $"{(i == 0 ? new string('0', 40) : ids[i - 1])} {id} Ada <ada@example.com> {1_700_000_000 + i * 60} +0100\tcommit: Commit"));
+        }
         return repository;
     }
 
@@ -149,13 +367,18 @@ public class WindowTests(ITestOutputHelper output)
         async Task Measure(TestRepository repository, string name)
         {
             var reader = GitRepositoryReader.Open(repository.Root);
+            // Nobody has opened the files before, so this includes the delay caused by virus scanners.
             var time = Stopwatch.StartNew();
+            var history = HistoryLayout.Create(reader.ReadReachableState());
+            var reachable = time.ElapsedMilliseconds;
+            Assert.Equal(1000, history.Nodes.Length);
+            time.Restart();
             var state = reader.ReadState();
             var first = time.ElapsedMilliseconds;
             time.Restart();
             reader.ReadState();
             output.WriteLine($"{name}: {state.Commits.Count} commits, {state.ObjectCount} objects, {state.Refs.Length} refs, {state.Index!.Value.Length} files, " +
-                $"first read {first} ms, next read {time.ElapsedMilliseconds} ms");
+                $"reachable commits {reachable} ms, all objects {first} ms, next read {time.ElapsedMilliseconds} ms");
 
             await Session.Value.Dispatch(async () =>
             {
@@ -163,9 +386,12 @@ public class WindowTests(ITestOutputHelper output)
                 window.Show();
                 time.Restart();
                 await window.OpenAsync(repository.Root);
-                await WaitUntilAsync(() => GetStatus(window).Contains("1000 commits"));
+                // Reachable commits appear first, only they have to meet the target.
+                await WaitUntilAsync(() => GetGraph(window).Content is not null);
                 TakePicture(window, "6-reference");
                 var opened = time.ElapsedMilliseconds;
+                await WaitUntilAsync(() => GetStatus(window).Contains("1000 commits, 0 unreachable"));
+                output.WriteLine($"{name}: complete after {time.ElapsedMilliseconds} ms");
                 var graph = window.GetVisualDescendants().OfType<GraphView>().Single();
                 window.FindControl<CheckBox>("ObjectsBox")!.IsChecked = true;
                 await WaitUntilAsync(() => graph.HasObject(node => node.Kind == Core.ObjectNodeKind.Tree));
@@ -175,7 +401,7 @@ public class WindowTests(ITestOutputHelper output)
                 var overview = MeasureFrames(() => graph.Zoom(1.01, new Point(300, 300)));
                 TakePicture(window, "7-reference-overview");
                 output.WriteLine($"{name}: opened after {opened} ms, frame {normal:F1} ms at 100 %, {overview:F1} ms in overview");
-                Assert.True(opened < 2000, $"Opening took {opened} ms.");
+                Assert.True(opened < 2000 && reachable < 2000, $"Opening took {opened} ms, reading the reachable commits {reachable} ms.");
                 Assert.True(normal < 33 && overview < 33, "Less than 30 frames per second.");
                 window.Close();
                 return true; // With a result, the dispatcher waits for the end of the task.

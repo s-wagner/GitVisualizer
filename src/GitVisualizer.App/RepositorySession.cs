@@ -4,8 +4,19 @@ using GitVisualizer.Git;
 
 namespace GitVisualizer.App;
 
-/// <summary>Everything the graph view needs to draw one state.</summary>
-public sealed record GraphContent(RepositoryState State, HistoryLayout History, ObjectLayout Objects, ObjectId? SelectedCommit);
+/// <summary>Everything the window needs to display one state.</summary>
+/// <param name="SelectedCommit">The selected commit or the commit a selected ref points to.</param>
+/// <param name="Ancestors">Ancestors of the selected commit, including itself.</param>
+/// <param name="Tracking">Distance to the upstream by full name of the branch.</param>
+public sealed record GraphContent(
+    RepositoryState State,
+    HistoryLayout History,
+    ObjectLayout Objects,
+    Selection? Selection,
+    ObjectId? SelectedCommit,
+    IReadOnlySet<ObjectId> Ancestors,
+    ImmutableDictionary<string, Tracking> Tracking,
+    ViewOptions View);
 
 /// <summary>Display options for the objects beside the commits.</summary>
 public sealed record ObjectOptions(bool ShowObjects = false, bool ShowIndex = false, bool ShowDangling = false);
@@ -23,19 +34,24 @@ public sealed class RepositorySession : IAsyncDisposable
     private Task _queue = Task.CompletedTask;
     private RepositoryState? _state;
     private HistoryLayout? _history;
-    private ObjectId? _selected;
+    private ImmutableDictionary<string, Tracking> _tracking = ImmutableDictionary<string, Tracking>.Empty;
+    private Selection? _selection;
+    private ImmutableHashSet<ObjectId> _expandedCommits = [];
     private ImmutableHashSet<ObjectId> _expandedTrees = [];
-    private ObjectOptions _options = new();
+    private ObjectOptions _objects = new();
+    private ViewOptions _view;
 
-    private RepositorySession(GitRepositoryReader reader)
+    private RepositorySession(GitRepositoryReader reader, ViewOptions view)
     {
         _reader = reader;
+        _view = view;
         _monitor = new RepositoryMonitor(reader);
         _monitor.StateChanged += state => Update(() =>
         {
-            _history = HistoryLayout.Create(state, _history);
             _state = state;
-            if (_selected is { } id && !_history.ById.ContainsKey(id)) _selected = null;
+            _tracking = Ancestry.GetTracking(state);
+            if (_selection?.IsValid(state) == false) _selection = null;
+            Arrange();
         });
         _monitor.Failed += e => MessageChanged?.Invoke(e.Message);
         _monitor.Recovered += () => MessageChanged?.Invoke(null);
@@ -48,24 +64,83 @@ public sealed class RepositorySession : IAsyncDisposable
 
     public string RootDirectory => _reader.RootDirectory;
 
+    /// <summary>False if changes are only found by checking regularly.</summary>
+    public bool ReceivesEvents => _monitor.ReceivesEvents;
+
     /// <exception cref="RepositoryException">The path cannot be opened. The message is meant for the user.</exception>
-    public static RepositorySession Open(string path) => new(GitRepositoryReader.Open(path));
+    public static RepositorySession Open(string path, ViewOptions? view = null) => new(GitRepositoryReader.Open(path), view ?? new ViewOptions());
 
     public void Start() => _monitor.Start();
 
     public void Refresh() => _monitor.Refresh();
 
-    public Task SelectCommitAsync(ObjectId? id) => Enqueue(() => _selected = id);
+    public Task SelectAsync(Selection? selection) => Enqueue(() =>
+    {
+        _selection = _state is not null && selection?.IsValid(_state) == false ? null : selection;
+        ExpandSelection();
+    });
+
+    /// <summary>Displays the single commits of a collapsed section.</summary>
+    public Task ExpandSectionAsync(ObjectId id) => Enqueue(() =>
+    {
+        _expandedCommits = _expandedCommits.Add(id);
+        Arrange();
+    });
 
     public Task ToggleTreeAsync(ObjectId id) =>
         Enqueue(() => _expandedTrees = _expandedTrees.Contains(id) ? _expandedTrees.Remove(id) : _expandedTrees.Add(id));
 
-    public Task SetOptionsAsync(ObjectOptions options) => Enqueue(() =>
+    public Task SetObjectOptionsAsync(ObjectOptions options) => Enqueue(() =>
     {
-        _options = options;
+        _objects = options;
         // Without a selection there would be nothing to see.
-        if (options.ShowObjects && _selected is null && _state?.Head.Target is { } head && _history!.ById.ContainsKey(head)) _selected = head;
+        if (options.ShowObjects && _state?.Head.Target is { } head && _selection?.GetCommit(_state) is null && _state.Commits.ContainsKey(head))
+        {
+            _selection = new CommitSelection(head);
+            ExpandSelection();
+        }
     });
+
+    public Task SetViewOptionsAsync(ViewOptions options) => Enqueue(() =>
+    {
+        // Switching the option off and on again collapses all sections.
+        if (!options.CollapseSections) _expandedCommits = [];
+        _view = options;
+        Arrange();
+        ExpandSelection();
+    });
+
+    /// <summary>Compares a commit with its first parent.</summary>
+    /// <returns>Null if the parent is not available.</returns>
+    public Task<TreeChanges?> ReadChangesAsync(RepositoryState state, Commit commit) => Task.Run(() =>
+    {
+        if (commit.Parents.IsEmpty) return TreeComparison.Compare(null, commit.Tree, _reader.ReadTree);
+        return state.Commits.TryGetValue(commit.Parents[0], out var parent) && !state.ShallowCommits.Contains(commit.Id)
+            ? TreeComparison.Compare(parent.Tree, commit.Tree, _reader.ReadTree)
+            : null;
+    });
+
+    public Task<TagObject?> ReadTagAsync(ObjectId id) => Task.Run(() => _reader.ReadTag(id));
+
+    /// <summary>The selected commit must not be hidden in a collapsed section.</summary>
+    private void ExpandSelection()
+    {
+        if (_state is null || _history is null || _selection?.GetCommit(_state) is not { } id) return;
+        if (_history.ById.GetValueOrDefault(id)?.Kind != CommitNodeKind.Section) return;
+        _expandedCommits = _expandedCommits.Add(id);
+        Arrange();
+    }
+
+    private void Arrange()
+    {
+        if (_state is null) return;
+        _history = HistoryLayout.Create(_state, _history, new HistoryOptions
+        {
+            ShowUnreachable = _view.ShowUnreachable,
+            CollapseSections = _view.CollapseSections,
+            ExpandedCommits = _expandedCommits
+        });
+    }
 
     /// <summary>Changes are applied one after the other, otherwise an older one could overwrite a newer one.</summary>
     private Task Enqueue(Action change)
@@ -82,14 +157,19 @@ public sealed class RepositorySession : IAsyncDisposable
         {
             change();
             if (_state is null || _history is null) return;
-            var selection = new ObjectSelection
+            var selected = _selection?.GetCommit(_state);
+            // Objects are placed beside the commits, for which there is no room in the horizontal arrangement yet.
+            var objects = _view.IsHorizontal ? new ObjectOptions() : _objects;
+            var objectSelection = new ObjectSelection
             {
-                Commits = _options.ShowObjects && _selected is { } id ? [id] : [],
+                Commits = objects.ShowObjects && selected is { } id ? [id] : [],
                 ExpandedTrees = _expandedTrees,
-                Index = _options.ShowIndex ? _state.Index ?? [] : [],
-                Dangling = _options.ShowDangling ? FindDanglingObjects(_state) : ImmutableDictionary<ObjectId, ObjectType>.Empty
+                Index = objects.ShowIndex ? _state.Index ?? [] : [],
+                Dangling = objects.ShowDangling ? FindDanglingObjects(_state) : ImmutableDictionary<ObjectId, ObjectType>.Empty
             };
-            ContentChanged?.Invoke(new GraphContent(_state, _history, ObjectLayout.Create(_history, selection, _reader.ReadTree), _selected));
+            ContentChanged?.Invoke(new GraphContent(
+                _state, _history, ObjectLayout.Create(_history, objectSelection, _reader.ReadTree), _selection, selected,
+                selected is { } start ? Ancestry.Find(_state, start) : ImmutableHashSet<ObjectId>.Empty, _tracking, _view));
         }
     }
 

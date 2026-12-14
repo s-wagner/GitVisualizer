@@ -83,10 +83,16 @@ public sealed class RepositoryMonitor : IAsyncDisposable
                 EnsureWatchers();
                 try
                 {
+                    // The first result appears quickly, unreachable commits follow.
+                    if (last is null)
+                    {
+                        last = _reader.ReadReachableState(_cancellation.Token);
+                        StateChanged?.Invoke(last);
+                    }
                     var state = _reader.ReadState(_cancellation.Token);
                     if (failures > 0) Recovered?.Invoke();
                     failures = 0;
-                    if (last is null || !state.HasSameContentAs(last)) StateChanged?.Invoke(last = state);
+                    if (!state.HasSameContentAs(last)) StateChanged?.Invoke(last = state);
                 }
                 catch (RepositoryException e)
                 {

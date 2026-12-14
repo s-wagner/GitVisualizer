@@ -198,6 +198,57 @@ public class ReaderTests
         Assert.Null(AssertMatchesGit(bare).Index);
     }
 
+    [Theory, MemberData(nameof(Formats))]
+    public void UpstreamsAndDistances(GitExecutable git, string objectFormat, string refFormat)
+    {
+        using var repository = TestRepository.Create(git, objectFormat, refFormat);
+        for (var i = 0; i < 4; i++) repository.Commit($"Commit {i}");
+        repository.Git("branch", "topic/ümläut");
+        var clone = repository.At(Path.Combine(repository.BaseDirectory, "clone"));
+        repository.Git("clone", "-q", repository.Root, clone.Root);
+        clone.Git("switch", "-q", "topic/ümläut");
+        clone.Git("switch", "-q", "-c", "local", "--track", "main");
+        clone.Git("switch", "-q", "main");
+        clone.Git("reset", "-q", "--hard", "HEAD~2");
+        clone.Commit("Diverged");
+
+        var tracking = Ancestry.GetTracking(AssertMatchesGit(clone));
+        Assert.Equal(new Tracking("refs/remotes/origin/main", true, 1, 2), tracking["refs/heads/main"]);
+        Assert.Equal(new Tracking("refs/heads/main", true, 2, 1), tracking["refs/heads/local"]);
+        Assert.Equal(new Tracking("refs/remotes/origin/topic/ümläut", true, 0, 0), tracking["refs/heads/topic/ümläut"]);
+
+        repository.Git("branch", "-D", "topic/ümläut");
+        clone.Git("fetch", "-q", "--prune");
+        Assert.False(Ancestry.GetTracking(AssertMatchesGit(clone))["refs/heads/topic/ümläut"].Exists);
+    }
+
+    [Theory, MemberData(nameof(Gits))]
+    public void ChangedFiles(GitExecutable git)
+    {
+        using var repository = TestRepository.Create(git);
+        repository.Write("folder/a.txt", "a\n");
+        repository.Write("folder/b.txt", "b\n");
+        repository.Write("becomes-folder", "c\n");
+        repository.Commit("One", "kept.txt");
+        repository.Git("add", ".");
+        repository.Git("commit", "-q", "-m", "Add folder");
+        repository.Git("mv", "folder", "renamed");
+        repository.Git("rm", "-q", "becomes-folder");
+        repository.Write("becomes-folder/inner.txt", "new\n");
+        repository.Git("add", ".");
+        repository.Commit("Rename", "kept.txt", "changed\n");
+        repository.Write("renamed/a.txt", "a changed\n");
+        repository.Git("add", ".");
+        repository.Git("mv", "renamed/a.txt", "renamed/c.txt");
+        repository.Git("commit", "-q", "-m", "Rename and change");
+
+        var state = AssertMatchesGit(repository);
+        var reader = GitRepositoryReader.Open(repository.Root);
+        var last = state.Commits[state.Head.Target!.Value];
+        Assert.Equal([new FileChange(FileChangeKind.Deleted, "renamed/a.txt"), new FileChange(FileChangeKind.Added, "renamed/c.txt")],
+            TreeComparison.Compare(state.Commits[last.Parents[0]].Tree, last.Tree, reader.ReadTree).Files);
+    }
+
     [Theory, MemberData(nameof(Gits))]
     public void Submodule(GitExecutable git)
     {
@@ -270,8 +321,10 @@ public class ReaderTests
         CreateHistory(repository);
         var before = Snapshot();
         var reader = GitRepositoryReader.Open(repository.Root);
+        HistoryLayout.Create(reader.ReadReachableState());
         var state = reader.ReadState();
         reader.FindDanglingObjects(state);
+        ReadChanges(reader, state);
         Assert.Equal(before, Snapshot());
 
         List<string> Snapshot() => new DirectoryInfo(repository.Root)
@@ -279,6 +332,14 @@ public class ReaderTests
             // The time is queried again because Windows updates the times in directory listings with a delay.
             .Select(item => $"{item.FullName} {File.GetLastWriteTimeUtc(item.FullName):O} {(item is FileInfo file ? Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(File.ReadAllBytes(file.FullName))) : "")}")
             .Order(StringComparer.Ordinal).ToList();
+    }
+
+    private static void ReadChanges(GitRepositoryReader reader, RepositoryState state)
+    {
+        foreach (var commit in state.Commits.Values.Take(10))
+            TreeComparison.Compare(commit.Parents.IsEmpty ? null : state.Commits.GetValueOrDefault(commit.Parents[0])?.Tree, commit.Tree, reader.ReadTree);
+        foreach (var r in state.Refs)
+            if (r is { IsAnnotatedTag: true, Target: { } tag }) reader.ReadTag(tag);
     }
 
     [Theory, MemberData(nameof(Formats))]
@@ -305,6 +366,12 @@ public class ReaderTests
                 try
                 {
                     var reader = GitRepositoryReader.Open(repository.Root);
+                    foreach (var state in new[] { reader.ReadReachableState(), reader.ReadState() })
+                    {
+                        Ancestry.GetTracking(state);
+                        HistoryLayout.Create(state, options: new HistoryOptions { CollapseSections = true });
+                        ReadChanges(reader, state);
+                    }
                     reader.FindDanglingObjects(reader.ReadState());
                 }
                 catch (RepositoryException)

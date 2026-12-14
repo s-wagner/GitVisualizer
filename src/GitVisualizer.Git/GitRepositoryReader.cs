@@ -14,6 +14,8 @@ public sealed class GitRepositoryReader : IRepositoryReader
     private const int RetryDelayMilliseconds = 10;
     private const int MaxTagChain = 20;
     private const int MaxCachedTrees = 10_000;
+    private const int MaxPreloadedCommits = 20_000;
+    private const int MaxPreloadedSize = 1 << 16;
 
     private readonly RepositoryLocation _location;
     private readonly IRefStore _refStore;
@@ -47,7 +49,26 @@ public sealed class GitRepositoryReader : IRepositoryReader
     private static bool IsInside(string path, string directory) =>
         path.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.Ordinal);
 
-    public RepositoryState ReadState(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Checks without reading the content whether the directory is still the root of a repository.
+    /// </summary>
+    public static bool IsRepository(string rootDirectory)
+    {
+        try
+        {
+            return RepositoryLocation.Find(rootDirectory).RootDirectory == rootDirectory;
+        }
+        catch (RepositoryException)
+        {
+            return false;
+        }
+    }
+
+    public RepositoryState ReadState(CancellationToken cancellationToken = default) => ReadState(onlyReachable: false, cancellationToken);
+
+    public RepositoryState ReadReachableState(CancellationToken cancellationToken = default) => ReadState(onlyReachable: true, cancellationToken);
+
+    private RepositoryState ReadState(bool onlyReachable, CancellationToken cancellationToken)
     {
         try
         {
@@ -59,7 +80,7 @@ public sealed class GitRepositoryReader : IRepositoryReader
                     {
                         var problems = new List<string>();
                         var roots = ReadRoots(problems);
-                        var state = CreateState(roots, problems, cancellationToken);
+                        var state = CreateState(roots, problems, onlyReachable, cancellationToken);
                         // A change in the meantime could have led to a mixture of two states.
                         if (ReadRoots([]).Fingerprint == roots.Fingerprint) return state;
                     }
@@ -94,6 +115,7 @@ public sealed class GitRepositoryReader : IRepositoryReader
     /// <summary>Everything that can change, in contrast to objects.</summary>
     private sealed record Roots(
         Dictionary<string, StoredRef> Refs,
+        ImmutableDictionary<string, string> Upstreams,
         List<ObjectId> Stashes,
         List<(string Name, StoredRef Head)> OtherHeads,
         byte[]? Index,
@@ -107,6 +129,8 @@ public sealed class GitRepositoryReader : IRepositoryReader
         // Without HEAD the directory is not a repository any more.
         if (!refs.ContainsKey("HEAD") && !_location.StillExists()) throw new RepositoryGoneException(RootDirectory);
 
+        var config = GitConfig.Parse(GitFiles.TryReadText(Path.Combine(_location.CommonDirectory, "config")) ?? "");
+        var upstreams = UpstreamParser.Parse(config, refs.Keys);
         var stashes = _refStore.ReadStashes();
         if (stashes.Count == 0 && refs.GetValueOrDefault("refs/stash")?.Id is { } stash) stashes.Add(stash);
         var otherHeads = ReadOtherHeads();
@@ -120,13 +144,14 @@ public sealed class GitRepositoryReader : IRepositoryReader
         var fingerprint = string.Join('\n',
             [
                 .. refs.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.ToString()),
+                .. upstreams.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.ToString()),
                 .. stashes.Select(id => id.ToString()),
                 .. otherHeads.Select(head => head.ToString()),
                 index is null ? "" : Convert.ToHexString(SHA256.HashData(index)),
                 operations.ToString(),
                 packs
             ]);
-        return new Roots(refs, stashes, otherHeads, index, shallow, operations, fingerprint);
+        return new Roots(refs, upstreams, stashes, otherHeads, index, shallow, operations, fingerprint);
     }
 
     private List<(string, StoredRef)> ReadOtherHeads()
@@ -160,11 +185,15 @@ public sealed class GitRepositoryReader : IRepositoryReader
             result |= refs.ContainsKey(name) || Path.Exists(Path.Combine(_location.GitDirectory, name)) ? operation : otherwise;
     }
 
-    private RepositoryState CreateState(Roots roots, List<string> problems, CancellationToken cancellationToken)
+    private RepositoryState CreateState(Roots roots, List<string> problems, bool onlyReachable, CancellationToken cancellationToken)
     {
         using var session = new ReadSession();
-        var objects = _objects.ListObjects(session, problems, cancellationToken);
-        var commits = ReadCommits(session, objects, problems, cancellationToken);
+        var objects = onlyReachable ? null : _objects.ListObjects(session, problems, cancellationToken);
+        var commits = objects is null ? ImmutableDictionary<ObjectId, Commit>.Empty : ReadCommits(session, objects, problems, cancellationToken);
+        if (objects is null) PreloadCommits(cancellationToken);
+        Func<ObjectId, ObjectType?> getType = objects is null
+            ? id => _objects.ReadType(session, id, problems)
+            : id => objects.TryGetValue(id, out var type) ? type : null;
 
         var refs = roots.Refs
             .Where(pair => pair.Key.StartsWith("refs/", StringComparison.Ordinal))
@@ -172,7 +201,7 @@ public sealed class GitRepositoryReader : IRepositoryReader
             .Select(pair =>
             {
                 var target = Resolve(pair.Value, roots.Refs);
-                return new Ref(pair.Key, target, pair.Value.SymbolicTarget, Peel(session, target, objects, problems));
+                return new Ref(pair.Key, target, pair.Value.SymbolicTarget, Peel(session, target, getType, problems));
             })
             .ToImmutableArray();
         var head = CreateHead(roots.Refs.GetValueOrDefault("HEAD"), roots.Refs);
@@ -183,10 +212,10 @@ public sealed class GitRepositoryReader : IRepositoryReader
             .Concat(otherHeads.Select(other => other.Head.Target))
             .Concat(roots.Stashes.Select(id => (ObjectId?)id))
             .OfType<ObjectId>()
-            .Where(id => !objects.TryGetValue(id, out var type) || type == ObjectType.Commit)
+            .Where(id => getType(id) is null or ObjectType.Commit)
             .ToList();
-        commits = AddOverlookedCommits(session, commitRoots, commits, roots.Shallow, problems);
-        var reachable = FindReachable(commitRoots, commits, roots.Shallow);
+        commits = AddOverlookedCommits(session, commitRoots, commits, roots.Shallow, problems, cancellationToken);
+        var reachable = Ancestry.Find(commitRoots, commits, roots.Shallow);
         var unreachable = commits.Keys.Where(id => !reachable.Contains(id)).ToImmutableHashSet();
         var missing = FindMissing(commits, commitRoots, roots.Shallow);
 
@@ -194,7 +223,9 @@ public sealed class GitRepositoryReader : IRepositoryReader
         {
             Head = head,
             Refs = refs,
+            Upstreams = roots.Upstreams,
             Stashes = [.. roots.Stashes],
+            IsComplete = !onlyReachable,
             OtherWorktrees = otherHeads,
             Commits = commits,
             UnreachableCommits = unreachable,
@@ -202,7 +233,7 @@ public sealed class GitRepositoryReader : IRepositoryReader
             ShallowCommits = roots.Shallow.Intersect(commits.Keys),
             Index = ReadIndex(roots.Index, problems),
             Operations = roots.Operations,
-            ObjectCount = objects.Count,
+            ObjectCount = objects?.Count ?? 0,
             Problems = [.. problems.Distinct()]
         };
     }
@@ -213,22 +244,52 @@ public sealed class GitRepositoryReader : IRepositoryReader
             .Concat(roots).Where(id => !commits.ContainsKey(id)).ToImmutableHashSet();
 
     /// <summary>
+    /// A parent is only known after its child was read, so the history cannot be read in parallel. The reflog
+    /// however contains most commits that were created in this repository, and these are stored as single files.
+    /// </summary>
+    private void PreloadCommits(CancellationToken cancellationToken)
+    {
+        var ids = _refStore.ReadLoggedIds().Where(id => !_commits.ContainsKey(id)).Take(MaxPreloadedCommits);
+        var commits = _commits.ToBuilder();
+        foreach (var (id, content) in _objects.ReadLooseObjects(ids, MaxPreloadedSize, cancellationToken))
+        {
+            if (content.Type != ObjectType.Commit) continue;
+            try
+            {
+                commits[id] = ObjectParser.ParseCommit(id, content.Data);
+            }
+            catch (CorruptDataException)
+            {
+                // The commit is read again if it is really needed. Only then the reason matters.
+            }
+        }
+        _commits = commits.ToImmutable();
+    }
+
+    /// <summary>
     /// Listing the objects takes some time. If Git writes or packs objects meanwhile, the list can contain a commit
     /// without its parents. They are therefore searched directly before they are regarded as missing.
+    /// Without any commits, this reads the complete reachable history.
     /// </summary>
     private ImmutableDictionary<ObjectId, Commit> AddOverlookedCommits(
         ReadSession session, List<ObjectId> roots, ImmutableDictionary<ObjectId, Commit> commits,
-        ImmutableHashSet<ObjectId> shallow, List<string> problems)
+        ImmutableHashSet<ObjectId> shallow, List<string> problems, CancellationToken cancellationToken)
     {
-        var searched = ImmutableHashSet<ObjectId>.Empty;
-        while (true)
+        var result = commits.ToBuilder();
+        var searched = new HashSet<ObjectId>();
+        var pending = new Stack<ObjectId>(FindMissing(commits, roots, shallow));
+        while (pending.TryPop(out var id))
         {
-            var overlooked = FindMissing(commits, roots, shallow).Except(searched);
-            if (overlooked.IsEmpty) return _commits = commits;
-            searched = searched.Union(overlooked);
-            foreach (var id in overlooked)
-                if (Read(session, id, ObjectType.Commit, ObjectParser.ParseCommit, problems) is { } commit) commits = commits.Add(id, commit);
+            if (result.ContainsKey(id) || !searched.Add(id)) continue;
+            cancellationToken.ThrowIfCancellationRequested();
+            // Only commits that were just preloaded are known here, all others are already part of the result.
+            var commit = _commits.GetValueOrDefault(id) ?? Read(session, id, ObjectType.Commit, ObjectParser.ParseCommit, problems);
+            if (commit is null) continue;
+            result.Add(id, commit);
+            if (shallow.Contains(id)) continue;
+            foreach (var parent in commit.Parents) pending.Push(parent);
         }
+        return _commits = result.ToImmutable();
     }
 
     private ImmutableArray<IndexEntry>? ReadIndex(byte[]? data, List<string> problems)
@@ -292,11 +353,11 @@ public sealed class GitRepositoryReader : IRepositoryReader
         return null;
     }
 
-    private ObjectId? Peel(ReadSession session, ObjectId? target, Dictionary<ObjectId, ObjectType> objects, ICollection<string> problems)
+    private ObjectId? Peel(ReadSession session, ObjectId? target, Func<ObjectId, ObjectType?> getType, ICollection<string> problems)
     {
         for (var depth = 0; depth < MaxTagChain; depth++)
         {
-            if (target is not { } id || objects.GetValueOrDefault(id) != ObjectType.Tag) return target;
+            if (target is not { } id || getType(id) != ObjectType.Tag) return target;
             if (ReadTag(session, id, problems) is not { } tag) return null;
             target = tag.Target;
         }
@@ -311,17 +372,20 @@ public sealed class GitRepositoryReader : IRepositoryReader
         return tag;
     }
 
-    private static HashSet<ObjectId> FindReachable(
-        IEnumerable<ObjectId> roots, ImmutableDictionary<ObjectId, Commit> commits, ImmutableHashSet<ObjectId> shallow)
+    public TagObject? ReadTag(ObjectId id)
     {
-        var reachable = new HashSet<ObjectId>();
-        var pending = new Stack<ObjectId>(roots);
-        while (pending.TryPop(out var id))
+        lock (_lock)
         {
-            if (!reachable.Add(id) || shallow.Contains(id) || !commits.TryGetValue(id, out var commit)) continue;
-            foreach (var parent in commit.Parents) pending.Push(parent);
+            using var session = new ReadSession();
+            try
+            {
+                return ReadTag(session, id, []);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
-        return reachable;
     }
 
     public Tree? ReadTree(ObjectId id)

@@ -37,11 +37,33 @@ public sealed record Tree(ObjectId Id, ImmutableArray<TreeEntry> Entries);
 
 public sealed record TagObject(ObjectId Id, ObjectId Target, ObjectType TargetType, string Name, Signature? Tagger, string Message);
 
+public enum RefKind { Branch, RemoteBranch, Tag, Stash, Other }
+
 /// <param name="Name">Full name, e.g. refs/heads/main.</param>
 /// <param name="Target">Object the ref finally points to, null if it does not exist.</param>
 /// <param name="SymbolicTarget">Name of another ref if this ref is symbolic.</param>
 /// <param name="Peeled">Target after following annotated tags.</param>
-public sealed record Ref(string Name, ObjectId? Target, string? SymbolicTarget, ObjectId? Peeled);
+public sealed record Ref(string Name, ObjectId? Target, string? SymbolicTarget, ObjectId? Peeled)
+{
+    private static readonly (string Prefix, RefKind Kind)[] Prefixes =
+        [("refs/heads/", RefKind.Branch), ("refs/remotes/", RefKind.RemoteBranch), ("refs/tags/", RefKind.Tag)];
+
+    public RefKind Kind => Name == "refs/stash" ? RefKind.Stash : Split(Name).Kind;
+
+    /// <summary>Name without the prefix that expresses the kind.</summary>
+    public string ShortName => GetShortName(Name);
+
+    public bool IsAnnotatedTag => Kind == RefKind.Tag && Target != Peeled;
+
+    public static string GetShortName(string name) => name[Split(name).Length..];
+
+    private static (RefKind Kind, int Length) Split(string name)
+    {
+        foreach (var (prefix, kind) in Prefixes)
+            if (name.StartsWith(prefix, StringComparison.Ordinal)) return (kind, prefix.Length);
+        return (RefKind.Other, name.StartsWith("refs/", StringComparison.Ordinal) ? 5 : 0);
+    }
+}
 
 /// <param name="Branch">Full name of the current branch, null if HEAD is detached.</param>
 /// <param name="Target">Commit HEAD refers to, null if the branch does not exist yet.</param>
@@ -66,10 +88,16 @@ public sealed record RepositoryState
     /// <summary>All refs sorted by name.</summary>
     public required ImmutableArray<Ref> Refs { get; init; }
 
+    /// <summary>Full name of the upstream for every local branch that has one. The upstream does not have to exist.</summary>
+    public required ImmutableDictionary<string, string> Upstreams { get; init; }
+
     /// <summary>Stash entries, the newest first.</summary>
     public required ImmutableArray<ObjectId> Stashes { get; init; }
 
     public required ImmutableArray<WorktreeHead> OtherWorktrees { get; init; }
+
+    /// <summary>False if unreachable commits were not searched yet.</summary>
+    public required bool IsComplete { get; init; }
 
     /// <summary>All commits in the object store, including unreachable ones.</summary>
     public required ImmutableDictionary<ObjectId, Commit> Commits { get; init; }
@@ -95,9 +123,12 @@ public sealed record RepositoryState
 
     public bool HasSameContentAs(RepositoryState other) =>
         Head == other.Head
+        && IsComplete == other.IsComplete
         && Operations == other.Operations
         && ObjectCount == other.ObjectCount
         && Refs.SequenceEqual(other.Refs)
+        && Upstreams.Count == other.Upstreams.Count
+        && Upstreams.All(pair => other.Upstreams.GetValueOrDefault(pair.Key) == pair.Value)
         && Stashes.SequenceEqual(other.Stashes)
         && OtherWorktrees.SequenceEqual(other.OtherWorktrees)
         && Problems.SequenceEqual(other.Problems)
@@ -118,8 +149,17 @@ public interface IRepositoryReader
 
     RepositoryState ReadState(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Reads everything except unreachable commits. This is much faster for the first time,
+    /// because finding them requires to open every single object.
+    /// </summary>
+    RepositoryState ReadReachableState(CancellationToken cancellationToken = default);
+
     /// <summary>Returns null if the object is missing or unreadable.</summary>
     Tree? ReadTree(ObjectId id);
+
+    /// <summary>Returns null if the object is missing or unreadable.</summary>
+    TagObject? ReadTag(ObjectId id);
 
     /// <summary>
     /// Objects that belong neither to a commit, a ref nor the index,

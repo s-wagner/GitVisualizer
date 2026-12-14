@@ -21,7 +21,59 @@ internal static class GitComparison
         CompareTrees(repository, reader, objects);
         CompareIndex(repository, state);
         CompareDanglingObjects(repository, reader, state, objects);
+        CompareTracking(repository, state);
+        CompareChanges(repository, reader, state);
+        CompareReachableState(repository, state);
         return state;
+    }
+
+    /// <summary>The first result must only differ by the unreachable commits.</summary>
+    private static void CompareReachableState(TestRepository repository, RepositoryState complete)
+    {
+        var state = GitRepositoryReader.Open(repository.Root).ReadReachableState();
+        Assert.False(state.IsComplete);
+        Assert.True(complete.IsComplete);
+        Assert.Empty(state.Problems);
+        Assert.Equal(complete.Commits.Keys.Except(complete.UnreachableCommits).Order(), state.Commits.Keys.Order());
+        Assert.Empty(state.UnreachableCommits);
+        Assert.Equal(complete.Refs, state.Refs);
+        Assert.Equal(complete.Head, state.Head);
+        Assert.Equal(complete.Stashes, state.Stashes);
+    }
+
+    private static void CompareTracking(TestRepository repository, RepositoryState state)
+    {
+        var expected = Lines(repository.Git("for-each-ref", "--format=%(refname) %(upstream) %(upstream:track)", "refs/heads"))
+            .Where(line => line.Split(' ')[1].Length > 0).Select(line => line.TrimEnd());
+        var actual = Ancestry.GetTracking(state).Select(pair =>
+        {
+            var tracking = pair.Value;
+            string[] parts = [tracking.Ahead > 0 ? $"ahead {tracking.Ahead}" : "", tracking.Behind > 0 ? $"behind {tracking.Behind}" : ""];
+            var text = tracking.Exists ? string.Join(", ", parts.Where(part => part.Length > 0)) : "gone";
+            return $"{pair.Key} {tracking.Upstream} {(text.Length > 0 ? $"[{text}]" : "")}".TrimEnd();
+        });
+        Assert.Equal(expected.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
+    }
+
+    private static void CompareChanges(TestRepository repository, GitRepositoryReader reader, RepositoryState state)
+    {
+        foreach (var commit in state.Commits.Values.Where(commit => !state.ShallowCommits.Contains(commit.Id)).OrderBy(commit => commit.Id).Take(25))
+        {
+            var parent = commit.Parents.IsEmpty ? null : state.Commits.GetValueOrDefault(commit.Parents[0]);
+            string[] range = parent is null ? ["--root", commit.Id.ToString()] : [parent.Id.ToString(), commit.Id.ToString()];
+            var output = Encoding.UTF8.GetString(repository.GitBytes(["diff-tree", "-r", "-z", "-M100%", "--no-commit-id", "--name-status", .. range])).Split('\0');
+            var expected = new List<string>();
+            for (var i = 0; i + 1 < output.Length;)
+            {
+                var kind = output[i++][0];
+                expected.Add(kind == 'R' ? $"R {output[i++]} > {output[i++]}" : $"{(kind == 'T' ? 'M' : kind)} {output[i++]}");
+            }
+            var changes = TreeComparison.Compare(parent?.Tree, commit.Tree, reader.ReadTree);
+            Assert.True(changes.IsComplete);
+            Assert.Equal(expected.Order(StringComparer.Ordinal), changes.Files
+                .Select(change => change.Kind == FileChangeKind.Renamed ? $"R {change.OldPath} > {change.Path}" : $"{change.Kind.ToString()[0]} {change.Path}")
+                .Order(StringComparer.Ordinal));
+        }
     }
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);

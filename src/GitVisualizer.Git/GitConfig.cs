@@ -6,6 +6,7 @@ namespace GitVisualizer.Git;
 internal sealed class GitConfig
 {
     private readonly Dictionary<string, string> _values = [];
+    private readonly List<KeyValuePair<string, string>> _all = [];
     private readonly string _text;
     private int _position;
 
@@ -17,6 +18,9 @@ internal sealed class GitConfig
     public string? this[string key] => _values.GetValueOrDefault(key);
 
     public IEnumerable<KeyValuePair<string, string>> Values => _values;
+
+    /// <summary>All values of a key that can occur several times.</summary>
+    public IEnumerable<string> GetAll(string key) => _all.Where(pair => pair.Key == key).Select(pair => pair.Value);
 
     public bool GetBool(string key) => this[key]?.ToLowerInvariant() is "true" or "yes" or "on" or "1";
 
@@ -81,7 +85,7 @@ internal sealed class GitConfig
         {
             // A name without a value means true.
             SkipLine();
-            _values[key] = "true";
+            Add(key, "true");
             return;
         }
 
@@ -119,6 +123,12 @@ internal sealed class GitConfig
             significant = value.Length;
         }
         value.Length = significant;
-        _values[key] = value.ToString();
+        Add(key, value.ToString());
+    }
+
+    private void Add(string key, string value)
+    {
+        _values[key] = value;
+        _all.Add(new(key, value));
     }
 }

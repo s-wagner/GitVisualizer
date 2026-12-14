@@ -12,7 +12,7 @@ public sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new MainWindow();
+            var window = new MainWindow(SettingsStore.CreateDefault());
             desktop.MainWindow = window;
             if (desktop.Args is [var path, ..]) _ = window.OpenAsync(path);
         }

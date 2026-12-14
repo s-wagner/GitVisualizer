@@ -159,6 +159,63 @@ internal sealed class ObjectDatabase(string objectsDirectory, int hashLength)
         }
     }
 
+    /// <summary>Returns null if the object does not exist or is damaged.</summary>
+    public ObjectType? ReadType(ReadSession session, ObjectId id, ICollection<string> problems)
+    {
+        if (_types.TryGetValue(id, out var known)) return known;
+        var damaged = new ConcurrentBag<string>();
+        var type = _packs.Values
+            .Select(pack => (Pack: pack, Index: pack.Find(id))).Where(found => found.Index >= 0)
+            .Select(found => TryReadType(id, () => found.Pack.ReadType(session, found.Pack.GetOffset(found.Index)), damaged))
+            .Concat(Directories.Select(directory => TryReadType(id, () => ReadLooseType(GetLoosePath(directory, id)), damaged)))
+            .FirstOrDefault(result => result is not null);
+        if (type is { } read) _types[id] = read;
+        else foreach (var problem in damaged) problems.Add(problem);
+        return type;
+    }
+
+    /// <summary>
+    /// Reads those of the given objects that are stored as single files. Several files are opened at the same time,
+    /// because virus scanners delay the first access to every file. Objects that cannot be read are omitted.
+    /// </summary>
+    public Dictionary<ObjectId, (ObjectType Type, byte[] Data)> ReadLooseObjects(IEnumerable<ObjectId> ids, long limit, CancellationToken cancellationToken)
+    {
+        var loose = ids.Where(id => _packs.Values.All(pack => pack.Find(id) < 0)).ToList();
+        var results = new (ObjectType Type, byte[] Data)?[loose.Count];
+        var options = new ParallelOptions { MaxDegreeOfParallelism = MaxParallelReads, CancellationToken = cancellationToken };
+        Parallel.For(0, loose.Count, options, i =>
+        {
+            foreach (var directory in Directories)
+            {
+                try
+                {
+                    var content = ReadLoose(GetLoosePath(directory, loose[i]), limit);
+                    if (ComputeId(content.Type, content.Data) != loose[i]) continue;
+                    results[i] = content;
+                    return;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or CorruptDataException or ObjectTooLargeException)
+                {
+                    // The object is read again if it is really needed. Only then the reason matters.
+                }
+            }
+        });
+        var found = new Dictionary<ObjectId, (ObjectType, byte[])>();
+        for (var i = 0; i < loose.Count; i++)
+        {
+            if (results[i] is not { } content) continue;
+            found[loose[i]] = content;
+            _types[loose[i]] = content.Type;
+        }
+        return found;
+    }
+
+    private static string GetLoosePath(string directory, ObjectId id)
+    {
+        var hex = id.ToString();
+        return Path.Combine(directory, hex[..2], hex[2..]);
+    }
+
     /// <summary>Returns null if the object does not exist.</summary>
     /// <exception cref="CorruptDataException">The object is damaged.</exception>
     public (ObjectType Type, byte[] Data)? Read(ReadSession session, ObjectId id, long limit = MaxObjectSize)
@@ -191,12 +248,11 @@ internal sealed class ObjectDatabase(string objectsDirectory, int hashLength)
                 // The packfile was deleted, look for another copy.
             }
         }
-        var hex = id.ToString();
         foreach (var directory in Directories)
         {
             try
             {
-                return ReadLoose(Path.Combine(directory, hex[..2], hex[2..]), limit);
+                return ReadLoose(GetLoosePath(directory, id), limit);
             }
             catch (Exception e) when (GitFiles.IsMissing(e))
             {

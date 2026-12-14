@@ -17,6 +17,9 @@ internal interface IRefStore
 
     /// <summary>Stash entries, the newest first.</summary>
     List<ObjectId> ReadStashes();
+
+    /// <summary>Ids of objects that refs pointed to at some time. They do not have to exist any more.</summary>
+    HashSet<ObjectId> ReadLoggedIds();
 }
 
 /// <summary>Refs stored in single files and in packed-refs.</summary>
@@ -49,17 +52,39 @@ internal sealed class FileRefStore(RepositoryLocation location) : IRefStore
 
     public List<ObjectId> ReadStashes()
     {
-        var result = new List<ObjectId>();
-        var text = GitFiles.TryReadText(Path.Combine(location.CommonDirectory, "logs", "refs", "stash")) ?? "";
+        var result = ReadLog(Path.Combine(location.CommonDirectory, "logs", "refs", "stash")).ToList();
+        result.Reverse();
+        return result;
+    }
+
+    public HashSet<ObjectId> ReadLoggedIds()
+    {
+        var result = new HashSet<ObjectId>();
+        var directories = new Stack<string>([Path.Combine(location.CommonDirectory, "logs"), Path.Combine(location.GitDirectory, "logs")]);
+        while (directories.TryPop(out var directory))
+        {
+            foreach (var entry in GitFiles.List(directory))
+            {
+                // A link could lead out of the repository or back to a parent directory.
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                if (entry is DirectoryInfo) directories.Push(entry.FullName);
+                else result.UnionWith(ReadLog(entry.FullName));
+            }
+        }
+        return result;
+    }
+
+    /// <returns>The new id of every entry, the oldest first.</returns>
+    private static IEnumerable<ObjectId> ReadLog(string path)
+    {
+        var text = GitFiles.TryReadAllBytes(path) is { } bytes ? Encoding.UTF8.GetString(bytes) : "";
         foreach (var line in text.Split('\n'))
         {
             // Format: old-id new-id name <email> seconds offset TAB message
             var start = line.IndexOf(' ') + 1;
             var end = line.IndexOf(' ', start);
-            if (end > 0 && ObjectId.TryParse(line.AsSpan(start..end), out var id)) result.Add(id);
+            if (end > 0 && ObjectId.TryParse(line.AsSpan(start..end), out var id)) yield return id;
         }
-        result.Reverse();
-        return result;
     }
 
     private static bool IsWorktreeRef(string name) => WorktreeRefs.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
@@ -131,6 +156,13 @@ internal sealed class ReftableRefStore(RepositoryLocation location) : IRefStore
             .OrderByDescending(log => log.Key.UpdateIndex)
             .Select(log => log.Value)
             .ToList();
+
+    public HashSet<ObjectId> ReadLoggedIds()
+    {
+        var result = ReadStack(location.CommonDirectory).Logs.Values.ToHashSet();
+        if (location.IsLinkedWorktree) result.UnionWith(ReadStack(location.GitDirectory).Logs.Values);
+        return result;
+    }
 
     private static (Dictionary<string, StoredRef> Refs, Dictionary<(string RefName, ulong UpdateIndex), ObjectId> Logs)
         ReadStack(string gitDirectory)

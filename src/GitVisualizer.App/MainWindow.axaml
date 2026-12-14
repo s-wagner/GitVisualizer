@@ -2,20 +2,63 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="using:GitVisualizer.App"
         x:Class="GitVisualizer.App.MainWindow"
-        Title="GitVisualizer (prototype)"
-        Width="1200" Height="760" MinWidth="480" MinHeight="320">
+        Title="GitVisualizer"
+        Width="1200" Height="760" MinWidth="480" MinHeight="320"
+        DragDrop.AllowDrop="True">
   <DockPanel>
-    <WrapPanel DockPanel.Dock="Top" Margin="8">
-      <Button Name="OpenButton" Content="Open..." Margin="0,0,16,0" />
-      <CheckBox Name="ObjectsBox" Content="Objects" Margin="0,0,16,0" />
-      <CheckBox Name="IndexBox" Content="Index" Margin="0,0,16,0" />
-      <CheckBox Name="DanglingBox" Content="Unreachable objects" Margin="0,0,16,0" />
-      <Button Name="FitButton" Content="Fit to window" Margin="0,0,8,0" />
-      <Button Name="ResetButton" Content="100 %" />
+    <WrapPanel DockPanel.Dock="Top" Margin="8,8,8,2">
+      <Button Name="OpenButton" Content="Open..." ToolTip.Tip="Choose the folder of a repository (Ctrl+O)" Margin="0,0,8,6" />
+      <TextBox Name="PathBox" PlaceholderText="Path of a Git repository" Width="320" MinHeight="0" Height="31" Padding="8,0" VerticalContentAlignment="Center" Margin="0,0,0,6" />
+      <Button Name="RecentButton" Content="▾" ToolTip.Tip="Recently opened repositories" AutomationProperties.Name="Recently opened repositories" Margin="2,0,16,6">
+        <Button.Flyout>
+          <Flyout Placement="BottomEdgeAlignedRight">
+            <ScrollViewer MaxHeight="420" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Name="RecentPanel" Width="400" />
+            </ScrollViewer>
+          </Flyout>
+        </Button.Flyout>
+      </Button>
+      <Button Name="HeadButton" Content="Go to HEAD" ToolTip.Tip="Home" Margin="0,0,4,6" />
+      <Button Name="FitButton" Content="Fit to window" Margin="0,0,4,6" />
+      <Button Name="ResetButton" Content="100 %" Margin="0,0,16,6" />
+      <Button Name="ViewButton" Content="View ▾" Margin="0,0,16,6">
+        <Button.Flyout>
+          <Flyout Placement="BottomEdgeAlignedLeft">
+            <StackPanel>
+              <CheckBox Name="HorizontalBox" Content="Horizontal, newest commit on the right" />
+              <CheckBox Name="CollapseBox" Content="Collapse long linear sections" />
+              <CheckBox Name="UnreachableBox" Content="Unreachable commits" />
+              <Separator Margin="0,6" />
+              <CheckBox Name="BranchesBox" Content="Branches" />
+              <CheckBox Name="RemotesBox" Content="Remote-tracking branches" />
+              <CheckBox Name="TagsBox" Content="Tags" />
+              <CheckBox Name="OtherRefsBox" Content="Other refs" />
+              <Separator Margin="0,6" />
+              <CheckBox Name="DetailsBox" Content="Details" />
+              <CheckBox Name="EmailBox" Content="E-mail addresses" />
+              <Separator Margin="0,6" />
+              <CheckBox Name="IndexBox" Content="Index as object" />
+              <CheckBox Name="DanglingBox" Content="Unreachable objects" />
+            </StackPanel>
+          </Flyout>
+        </Button.Flyout>
+      </Button>
+      <CheckBox Name="ObjectsBox" Content="Objects" Margin="0,0,0,6" />
     </WrapPanel>
-    <Border DockPanel.Dock="Bottom" Padding="8,4" Background="#F6F8FA">
+    <Border Name="NoticeBar" DockPanel.Dock="Top" Padding="12,6" Background="#FFF1E5" BorderBrush="#BC4C00" BorderThickness="0,1" IsVisible="False">
+      <DockPanel>
+        <Button Name="DismissButton" DockPanel.Dock="Right" Content="Dismiss" FontSize="12" Padding="8,2" Margin="6,0,0,0" VerticalAlignment="Top" />
+        <Button Name="CopyNoticeButton" DockPanel.Dock="Right" Content="Copy" FontSize="12" Padding="8,2" VerticalAlignment="Top" />
+        <SelectableTextBlock Name="NoticeText" TextWrapping="Wrap" Foreground="#1F2328" VerticalAlignment="Center" />
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Padding="12,4" Background="#F6F8FA" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0">
       <TextBlock Name="StatusText" Text="Open an existing Git repository." TextWrapping="Wrap" />
     </Border>
-    <local:GraphView x:Name="Graph" />
+    <Grid Name="ContentGrid" ColumnDefinitions="*,Auto,340">
+      <local:GraphView x:Name="Graph" />
+      <GridSplitter Name="DetailsSplitter" Grid.Column="1" Width="5" Background="#D0D7DE" ResizeDirection="Columns" />
+      <local:DetailsView x:Name="Details" Grid.Column="2" />
+    </Grid>
   </DockPanel>
 </Window>

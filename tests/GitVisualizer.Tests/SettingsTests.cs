@@ -1,0 +1,75 @@
+using GitVisualizer.App;
+using GitVisualizer.Core;
+
+namespace GitVisualizer.Tests;
+
+public sealed class SettingsTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("gitvisualizer-settings-").FullName;
+    private string StoreDirectory => Path.Combine(_directory, ".gitvisualizer");
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Fact]
+    public void SettingsAreKept()
+    {
+        var settings = new AppSettings
+        {
+            RecentRepositories = ["/a/ümläut", "/b"],
+            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEmail = true, HiddenRefs = [RefKind.Tag, RefKind.Other] }
+        };
+        Assert.Null(new SettingsStore(StoreDirectory).Save(settings));
+        var loaded = new SettingsStore(StoreDirectory).Load();
+        Assert.Equal(settings.RecentRepositories, loaded.RecentRepositories);
+        Assert.Equal(settings.View.HiddenRefs.Order(), loaded.View.HiddenRefs.Order());
+        Assert.Equal(settings.View with { HiddenRefs = loaded.View.HiddenRefs }, loaded.View);
+        Assert.Single(Directory.GetFiles(StoreDirectory));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("{\"view\": {\"horizontal\": true, \"horizontal\": false}}")]
+    [InlineData("{\"recentRepositories\": 5, \"view\": \"text\"}")]
+    [InlineData("{\"recentRepositories\": [1, null, \"\", {}], \"view\": {\"showUnreachable\": \"no\", \"hiddenRefs\": [\"Unknown\", 3, \"1\"]}}")]
+    public void InvalidValuesAreReplaced(string content)
+    {
+        Directory.CreateDirectory(StoreDirectory);
+        File.WriteAllText(Path.Combine(StoreDirectory, "settings.json"), content);
+        var settings = new SettingsStore(StoreDirectory).Load();
+        Assert.Empty(settings.RecentRepositories);
+        Assert.Empty(settings.View.HiddenRefs);
+        Assert.True(settings.View.ShowUnreachable);
+    }
+
+    [Fact]
+    public void ValidValuesSurviveInvalidOnes()
+    {
+        Directory.CreateDirectory(StoreDirectory);
+        File.WriteAllText(Path.Combine(StoreDirectory, "settings.json"), "{\"recentRepositories\": [\"/a\", 7], \"view\": {\"horizontal\": true, \"showDetails\": 1}}");
+        var settings = new SettingsStore(StoreDirectory).Load();
+        Assert.Equal(["/a"], settings.RecentRepositories);
+        Assert.True(settings.View.IsHorizontal);
+        Assert.True(settings.View.ShowDetails);
+    }
+
+    [Fact]
+    public void FailureIsReported()
+    {
+        File.WriteAllText(StoreDirectory, "A file instead of the directory");
+        Assert.NotNull(new SettingsStore(StoreDirectory).Save(new AppSettings()));
+    }
+
+    [Fact]
+    public void RecentRepositoriesAreLimitedAndUnique()
+    {
+        var settings = Enumerable.Range(0, 30).Aggregate(new AppSettings(), (current, i) => current.WithRecent($"/{i}"));
+        Assert.Equal(20, settings.RecentRepositories.Length);
+        settings = settings.WithRecent("/15");
+        Assert.Equal(20, settings.RecentRepositories.Length);
+        Assert.Equal("/15", settings.RecentRepositories[0]);
+        Assert.DoesNotContain("/15", settings.WithoutRecent("/15").RecentRepositories);
+    }
+}

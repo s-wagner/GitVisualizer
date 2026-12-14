@@ -32,6 +32,8 @@ public class LayoutTests(ITestOutputHelper output)
         {
             Head = new Head("refs/heads/" + branches[0].Name, Id(branches[0].Commit)),
             Refs = [.. branches.Select(branch => new Ref("refs/heads/" + branch.Name, Id(branch.Commit), null, Id(branch.Commit)))],
+            Upstreams = ImmutableDictionary<string, string>.Empty,
+            IsComplete = true,
             Stashes = [],
             OtherWorktrees = [],
             Commits = byId,
@@ -140,11 +142,71 @@ public class LayoutTests(ITestOutputHelper output)
             if (layout is not null) foreach (var node in layout.Nodes) Assert.Equal(node.Lane, next.ById[node.Commit.Id].Lane);
             Assert.Equal(next.Nodes, HistoryLayout.Create(state, layout).Nodes);
             if (number % 20 == 0) AssertValid(next);
+            if (number % 50 == 0) AssertValid(HistoryLayout.Create(state, next, new HistoryOptions { CollapseSections = true, ShowUnreachable = number % 100 == 0 }));
             layout = next;
         }
         var fresh = HistoryLayout.Create(CreateState(commits, [.. tips.Select((tip, i) => (i == 0 ? "main" : $"b{i}", tip))]));
         AssertValid(fresh);
         output.WriteLine($"{tips.Count} branches, {layout!.LaneCount} lanes after 400 updates, {fresh.LaneCount} lanes when opened again");
+    }
+
+    [Fact]
+    public void LongSectionsCanBeCollapsed()
+    {
+        // 1 to 10 are linear, then the history is divided into 11 to 20 and 21 to 23.
+        var commits = Enumerable.Range(1, 23).Select(i => i == 1 ? CreateCommit(1) : CreateCommit(i, i == 21 ? 10 : i - 1)).ToList();
+        var state = CreateState(commits, ("main", 20), ("feature", 23), ("old", 5));
+        var all = HistoryLayout.Create(state);
+        var options = new HistoryOptions { CollapseSections = true };
+        var collapsed = HistoryLayout.Create(state, all, options);
+        AssertValid(collapsed);
+
+        // 6 to 9 are too short for a section, 1 to 4 as well because 1 has no parent.
+        var section = Assert.Single(collapsed.Nodes, node => node.Kind == CommitNodeKind.Section);
+        Assert.Equal(Enumerable.Range(11, 9).Reverse().Select(Id), section.Section.Select(commit => commit.Id));
+        Assert.Equal(Id(11), section.Commit.Id);
+        Assert.Equal(commits.Count - 8, collapsed.Nodes.Length);
+        Assert.Same(section, collapsed.ById[Id(15)]);
+        Assert.Same(section, Assert.Single(collapsed.Edges, edge => edge.Child.Commit.Id == Id(20)).Parent);
+        Assert.Equal(Id(10), Assert.Single(collapsed.Edges, edge => edge.Child == section).ParentId);
+        Assert.All(collapsed.Nodes, node => Assert.Equal(all.ById[node.Commit.Id].Lane, node.Lane));
+
+        var expanded = HistoryLayout.Create(state, collapsed, options with { ExpandedCommits = [Id(15)] });
+        Assert.Equal(commits.Count, expanded.Nodes.Length);
+        Assert.Equal(all.Nodes.Select(node => node.Lane), expanded.Nodes.Select(node => node.Lane));
+    }
+
+    [Fact]
+    public void UnreachableCommitsCanBeHiddenAndReturnToTheirLane()
+    {
+        List<Commit> commits = [CreateCommit(1), CreateCommit(2, 1), CreateCommit(3, 1), CreateCommit(4, 3)];
+        var state = CreateState(commits, ("main", 2));
+        var all = HistoryLayout.Create(state);
+        var hidden = HistoryLayout.Create(state, all, new HistoryOptions { ShowUnreachable = false });
+        Assert.Equal([Id(2), Id(1)], hidden.Nodes.Select(node => node.Commit.Id));
+        var again = HistoryLayout.Create(state, hidden);
+        Assert.Equal(all.Nodes.Select(node => node.Lane), again.Nodes.Select(node => node.Lane));
+    }
+
+    [Fact]
+    public void StashIsASingleNode()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        repository.Commit("One");
+        for (var i = 0; i < 2; i++)
+        {
+            repository.Write("file.txt", $"stashed {i}\n");
+            repository.Write("untracked.txt", $"{i}\n");
+            repository.Git("stash", "push", "-q", "--include-untracked");
+        }
+        var state = GitRepositoryReader.Open(repository.Root).ReadState();
+        Assert.Equal(7, state.Commits.Count);
+        var layout = HistoryLayout.Create(state);
+        AssertValid(layout);
+        Assert.Equal(3, layout.Nodes.Length);
+        Assert.Equal(state.Stashes, layout.Nodes.Where(node => node.Kind == CommitNodeKind.Stash).Select(node => node.Commit.Id));
+        Assert.All(layout.Edges, edge => Assert.Equal(state.Head.Target, edge.ParentId));
+        Assert.Equal(2, layout.Edges.Length);
     }
 
     [Fact]
