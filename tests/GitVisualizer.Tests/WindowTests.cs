@@ -544,9 +544,11 @@ public class WindowTests(ITestOutputHelper output)
             // The same with the keyboard, from the commit through the refs to the objects and back.
             PressKey(PhysicalKey.Escape);
             await WaitUntilAsync(() => Name() == "HEAD");
-            await PressUntil(PhysicalKey.ArrowRight, "tree");
+            // Every step needs a name that differs from the previous one, otherwise the next key comes too early.
+            var root = $"tree {Find("HEAD:").ToShortString()}";
+            await PressUntil(PhysicalKey.ArrowRight, root);
             await PressUntil(PhysicalKey.ArrowRight, "blob " + copy.ToShortString() + ", copy1.txt and copy2.txt");
-            await PressUntil(PhysicalKey.ArrowDown, "blob");
+            await PressUntil(PhysicalKey.ArrowDown, $"blob {Find("HEAD:readme.md").ToShortString()}");
             await PressUntil(PhysicalKey.ArrowDown, $"tree {Find("HEAD:src").ToShortString()}, src, collapsed");
             PressKey(PhysicalKey.Enter);
             await WaitUntilAsync(() => Name().EndsWith("src, expanded"));
@@ -555,7 +557,7 @@ public class WindowTests(ITestOutputHelper output)
             await PressUntil(PhysicalKey.ArrowLeft, "tree");
             PressKey(PhysicalKey.Space);
             await WaitUntilAsync(() => Name().EndsWith("src, collapsed"));
-            await PressUntil(PhysicalKey.ArrowLeft, "tree");
+            await PressUntil(PhysicalKey.ArrowLeft, root);
             await PressUntil(PhysicalKey.ArrowLeft, "commit " + second.ToShortString());
             Assert.InRange(graph.FindCommit(second)!.Value.X, 0, 100);
 

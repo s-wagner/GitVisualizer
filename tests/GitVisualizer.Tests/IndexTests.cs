@@ -101,6 +101,7 @@ public class IndexTests
     [Theory, MemberData(nameof(Executables))]
     public void SparseIndexContainsAllFiles(GitExecutable git)
     {
+        Assert.SkipWhen(git.Version < new Version(2, 32), "This version of Git does not support a sparse index.");
         using var repository = TestRepository.Create(git);
         foreach (var name in new[] { "root", "a/1", "a/deep/2", "b/3", "b/deep/4" }) repository.Write(name, $"{name}\n");
         repository.Git("add", ".");
