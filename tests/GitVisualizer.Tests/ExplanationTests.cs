@@ -9,7 +9,9 @@ public class ExplanationTests
     public void AllLinksLeadToTheGlossary()
     {
         // Every kind of event needs an explanation, otherwise this throws an exception.
-        var texts = Enum.GetValues<EventKind>().Select(Explanations.Explain).Concat(Explanations.Glossary.Values).Append(Explanations.Index).Append(Explanations.LastCommit).ToList();
+        var texts = Enum.GetValues<EventKind>().Select(Explanations.Explain).Concat(Explanations.Glossary.Values).Append(Explanations.Index).Append(Explanations.LastCommit).Append(Explanations.IndexObject)
+            .Concat(Enum.GetValues<ObjectNodeKind>().SelectMany(kind => new[] { (1, false), (2, false), (1, true) },
+                (kind, item) => Explanations.Explain(new ObjectNode(kind, null, 0, 0, false, item.Item2, false, ObjectUse.Unknown, null), item.Item1))).ToList();
         foreach (var text in texts)
         {
             Assert.All(RichText.FindLinks(text), link => Assert.True(Explanations.Glossary.ContainsKey(link.Term), $"Unknown term {link.Term}"));

@@ -5,12 +5,14 @@ using GitVisualizer.Git;
 namespace GitVisualizer.App;
 
 /// <summary>Everything the window needs to display one state.</summary>
-/// <param name="SelectedCommit">The selected commit or the commit a selected ref points to.</param>
+/// <param name="SelectedCommit">The selected commit or the commit a selected ref points to. It stays the same if one of its objects is selected.</param>
 /// <param name="Ancestors">Ancestors of the selected commit, including itself.</param>
 /// <param name="Tracking">Distance to the upstream by full name of the branch.</param>
 /// <param name="LostCommit">What the reflog knows about the selected commit, null if the commit is reachable.</param>
 /// <param name="Events">Observed changes, the newest first.</param>
 /// <param name="Files">Index and last commit, null if the repository has no index.</param>
+/// <param name="ObjectView">Options that are really applied.</param>
+/// <param name="PinnedCommits">Commits whose objects stay visible.</param>
 public sealed record GraphContent(
     RepositoryState State,
     HistoryLayout History,
@@ -22,10 +24,19 @@ public sealed record GraphContent(
     LostCommit? LostCommit,
     ImmutableArray<RepositoryEvent> Events,
     IndexContent? Files,
-    ViewOptions View);
+    ViewOptions View,
+    ObjectOptions ObjectView,
+    ImmutableArray<ObjectId> PinnedCommits)
+{
+    public bool CanShowAllObjects => State.IsComplete && State.ObjectCount <= ObjectOptions.MaxObjects;
+}
 
-/// <summary>Display options for the objects beside the commits.</summary>
-public sealed record ObjectOptions(bool ShowObjects = false, bool ShowIndex = false, bool ShowDangling = false);
+/// <summary>Display options for the objects beside the commits. The others only have an effect together with the first one.</summary>
+/// <param name="ShowAll">Displays the objects of all commits unless there are too many.</param>
+public sealed record ObjectOptions(bool ShowObjects = false, bool ShowIndex = false, bool ShowDangling = false, bool ShowAll = false)
+{
+    public const int MaxObjects = 300;
+}
 
 /// <summary>
 /// The opened repository together with selection and options. All work is done in the background,
@@ -46,8 +57,16 @@ public sealed class RepositorySession : IAsyncDisposable
     private ImmutableArray<RepositoryEvent> _events = [];
     private IndexContent? _files;
     private Selection? _selection;
+
+    /// <summary>The last selected commit, ref or HEAD. It determines which objects are displayed.</summary>
+    private Selection? _commitSelection;
+
     private ImmutableHashSet<ObjectId> _expandedCommits = [];
     private ImmutableHashSet<ObjectId> _expandedTrees = [];
+    private ImmutableHashSet<ObjectId> _collapsedTrees = [];
+    private ImmutableArray<ObjectId> _pinnedCommits = [];
+    private bool _isIndexExpanded;
+    private (RepositoryState State, ImmutableDictionary<ObjectId, ObjectType> Objects)? _dangling;
     private ObjectOptions _objects = new();
     private ViewOptions _view;
 
@@ -65,7 +84,9 @@ public sealed class RepositorySession : IAsyncDisposable
             if (_state is null || !HaveSameFiles(_state, state) || _files is { IsComplete: false }) _files = IndexContent.Create(state, _reader.ReadTree);
             _state = state;
             _tracking = Ancestry.GetTracking(state);
-            if (_selection?.IsValid(state) == false) _selection = null;
+            if (_commitSelection?.IsValid(state) == false) _commitSelection = null;
+            if (_selection is not ObjectViewSelection) _selection = _commitSelection;
+            _pinnedCommits = [.. _pinnedCommits.Where(state.Commits.ContainsKey)];
             Arrange();
         });
         _monitor.Failed += e => MessageChanged?.Invoke(e.Message);
@@ -94,7 +115,12 @@ public sealed class RepositorySession : IAsyncDisposable
 
     public Task SelectAsync(Selection? selection) => Enqueue(() =>
     {
-        _selection = _state is not null && selection?.IsValid(_state) == false ? null : selection;
+        if (_state is not null && selection?.IsValid(_state) == false) selection = null;
+        // From an object the way back leads to its commit.
+        if (selection is null && _selection is ObjectViewSelection) selection = _commitSelection;
+        _selection = selection;
+        if (selection is ObjectViewSelection) return;
+        _commitSelection = selection;
         ExpandSelection();
     });
 
@@ -105,16 +131,26 @@ public sealed class RepositorySession : IAsyncDisposable
         Arrange();
     });
 
-    public Task ToggleTreeAsync(ObjectId id) =>
-        Enqueue(() => _expandedTrees = _expandedTrees.Contains(id) ? _expandedTrees.Remove(id) : _expandedTrees.Add(id));
+    /// <param name="id">Tree whose entries are displayed or hidden, null for the unchanged files in the index.</param>
+    public Task ToggleObjectAsync(ObjectId? id) => Enqueue(() =>
+    {
+        if (id is not { } tree) _isIndexExpanded = !_isIndexExpanded;
+        else if (_state is not null && GetObjectOptions(_state).ShowAll) _collapsedTrees = Toggle(_collapsedTrees, tree);
+        else _expandedTrees = Toggle(_expandedTrees, tree);
+    });
+
+    private static ImmutableHashSet<ObjectId> Toggle(ImmutableHashSet<ObjectId> set, ObjectId id) => set.Contains(id) ? set.Remove(id) : set.Add(id);
+
+    /// <summary>The objects of a pinned commit stay visible if something else is selected.</summary>
+    public Task TogglePinAsync(ObjectId id) => Enqueue(() => _pinnedCommits = _pinnedCommits.Contains(id) ? _pinnedCommits.Remove(id) : _pinnedCommits.Add(id));
 
     public Task SetObjectOptionsAsync(ObjectOptions options) => Enqueue(() =>
     {
         _objects = options;
-        // Without a selection there would be nothing to see.
-        if (options.ShowObjects && _state?.Head.Target is { } head && _selection?.GetCommit(_state) is null && _state.Commits.ContainsKey(head))
+        // Without a selection there would be nothing to see. HEAD also leads to the commits that are created later.
+        if (options.ShowObjects && _state?.Head.Target is { } head && _commitSelection?.GetCommit(_state) is null && _state.Commits.ContainsKey(head))
         {
-            _selection = new CommitSelection(head);
+            _selection = _commitSelection = new HeadSelection(null);
             ExpandSelection();
         }
     });
@@ -140,6 +176,9 @@ public sealed class RepositorySession : IAsyncDisposable
 
     public Task<TagObject?> ReadTagAsync(ObjectId id) => Task.Run(() => _reader.ReadTag(id));
 
+    /// <returns>Null if the object does not exist or cannot be read.</returns>
+    public Task<ObjectContent?> ReadContentAsync(ObjectId id) => Task.Run(() => _reader.ReadContent(id));
+
     private static bool HaveSameFiles(RepositoryState a, RepositoryState b) =>
         a.Head.Target == b.Head.Target && a.IndexProblem == b.IndexProblem && a.Index.HasValue == b.Index.HasValue
         && (a.Index is not { } index || index.SequenceEqual(b.Index!.Value));
@@ -147,7 +186,7 @@ public sealed class RepositorySession : IAsyncDisposable
     /// <summary>The selected commit must not be hidden in a collapsed section.</summary>
     private void ExpandSelection()
     {
-        if (_state is null || _history is null || _selection?.GetCommit(_state) is not { } id) return;
+        if (_state is null || _history is null || _commitSelection?.GetCommit(_state) is not { } id) return;
         if (_history.ById.GetValueOrDefault(id)?.Kind != CommitNodeKind.Section) return;
         _expandedCommits = _expandedCommits.Add(id);
         Arrange();
@@ -179,28 +218,58 @@ public sealed class RepositorySession : IAsyncDisposable
         {
             change();
             if (_state is null || _history is null) return;
-            var selected = _selection?.GetCommit(_state);
-            // Objects are placed beside the commits, for which there is no room in the horizontal arrangement yet.
-            var objects = _view.IsHorizontal ? new ObjectOptions() : _objects;
-            var objectSelection = new ObjectSelection
-            {
-                Commits = objects.ShowObjects && selected is { } id ? [id] : [],
-                ExpandedTrees = _expandedTrees,
-                Index = objects.ShowIndex ? _state.Index ?? [] : [],
-                Dangling = objects.ShowDangling ? FindDanglingObjects(_state) : ImmutableDictionary<ObjectId, ObjectType>.Empty
-            };
+            var selected = _commitSelection?.GetCommit(_state);
+            var options = GetObjectOptions(_state);
+            var objects = ObjectLayout.Create(_history, SelectObjects(_state, options, selected), _reader.ReadTree);
+            // The selected object can disappear, e.g. because its folder was collapsed.
+            if (_selection is ObjectViewSelection item && !objects.Nodes.Any(item.Matches)) _selection = _commitSelection;
             ContentChanged?.Invoke(new GraphContent(
-                _state, _history, ObjectLayout.Create(_history, objectSelection, _reader.ReadTree), _selection, selected,
+                _state, _history, objects, _selection, selected,
                 selected is { } start ? Ancestry.Find(_state, start) : ImmutableHashSet<ObjectId>.Empty, _tracking,
-                selected is { } lost && _state.UnreachableCommits.Contains(lost) ? LostCommit.Find(_state, lost) : null, _events, _files, _view));
+                selected is { } lost && _state.UnreachableCommits.Contains(lost) ? LostCommit.Find(_state, lost) : null, _events, _files, _view,
+                options, _pinnedCommits));
         }
+    }
+
+    private ObjectOptions GetObjectOptions(RepositoryState state) =>
+        !_objects.ShowObjects ? new ObjectOptions() : _objects with { ShowAll = _objects.ShowAll && state.IsComplete && state.ObjectCount <= ObjectOptions.MaxObjects };
+
+    private ObjectSelection SelectObjects(RepositoryState state, ObjectOptions options, ObjectId? selected)
+    {
+        if (!options.ShowObjects) return new ObjectSelection();
+        var commits = options.ShowAll ? [.. state.Commits.Keys] : _pinnedCommits.ToImmutableHashSet();
+        if (selected is { } id) commits = commits.Add(id);
+        return new ObjectSelection
+        {
+            Commits = commits,
+            ComparedCommits = _pinnedCommits,
+            ExpandedTrees = _expandedTrees,
+            CollapsedTrees = options.ShowAll ? _collapsedTrees : null,
+            Tags = state.Refs.Where(r => r.IsAnnotatedTag && r.Peeled is { } commit && commits.Contains(commit))
+                .Select(r => (Commit: r.Peeled!.Value, Tag: FindInnerTag(r.Target!.Value, r.Peeled.Value))).ToLookup(pair => pair.Commit, pair => pair.Tag),
+            Index = options.ShowIndex && state.Index is { } index && _files is { } files ? IndexSummary.Create(index, files, _isIndexExpanded) : null,
+            Dangling = options.ShowDangling ? FindDanglingObjects(state) : ImmutableDictionary<ObjectId, ObjectType>.Empty,
+            AreBelowHistory = _view.IsHorizontal
+        };
+    }
+
+    /// <summary>A tag can refer to another tag. Only the last one refers to the commit itself.</summary>
+    private ObjectId FindInnerTag(ObjectId id, ObjectId commit)
+    {
+        const int maxDepth = 20;
+        for (var depth = 0; depth < maxDepth && _reader.ReadTag(id) is { } tag && tag.Target != commit; depth++) id = tag.Target;
+        return id;
     }
 
     private ImmutableDictionary<ObjectId, ObjectType> FindDanglingObjects(RepositoryState state)
     {
+        // Searching them takes time and is not necessary if only the selection has changed.
+        if (_dangling is var (known, objects) && ReferenceEquals(known, state)) return objects;
         try
         {
-            return _reader.FindDanglingObjects(state);
+            var found = _reader.FindDanglingObjects(state);
+            _dangling = (state, found);
+            return found;
         }
         catch (RepositoryException)
         {

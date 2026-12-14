@@ -176,6 +176,9 @@ public interface IRepositoryReader
     /// <summary>Returns null if the object is missing or unreadable.</summary>
     TagObject? ReadTag(ObjectId id);
 
+    /// <summary>Returns null if the object is missing or unreadable.</summary>
+    ObjectContent? ReadContent(ObjectId id);
+
     /// <summary>
     /// Objects that belong neither to a commit, a ref nor the index,
     /// e.g. blobs of a file that was staged, changed and staged again.

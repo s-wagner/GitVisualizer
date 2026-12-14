@@ -84,6 +84,12 @@ internal sealed class GraphPainter(Rect visible, bool showTexts)
         context.DrawRectangle(null, MarkPen, new RoundedRect(label.Bounds.Inflate(3), (label.Style?.Radius ?? 0) + 3));
     }
 
+    /// <summary>Emphasizes an object with a frame.</summary>
+    public void DrawMark(DrawingContext context, GraphScene.Box box)
+    {
+        if (IsVisible(box.Bounds)) context.DrawRectangle(null, MarkPen, new RoundedRect(box.Bounds.Inflate(3), box.Radius + 3));
+    }
+
     public void DrawNode(DrawingContext context, GraphScene.Node node)
     {
         const double radius = GraphScene.CommitRadius;

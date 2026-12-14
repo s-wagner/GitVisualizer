@@ -114,12 +114,12 @@ public class WindowTests(ITestOutputHelper output)
 
             // A click expands the tree in the column beside the root tree.
             var tree = graph.FindObject(node => node is { Kind: Core.ObjectNodeKind.Tree, Column: 1 });
-            var position = graph.TranslatePoint(tree.Center, window)!.Value;
+            var position = graph.TranslatePoint(tree.TopLeft + new Vector(12, 12), window)!.Value;
             window.MouseDown(position, MouseButton.Left);
             window.MouseUp(position, MouseButton.Left);
             await WaitUntilAsync(() => graph.HasObject(node => node is { Kind: Core.ObjectNodeKind.Tree, Column: 2 }));
             TakePicture(window, "4-expanded");
-            var inner = graph.TranslatePoint(graph.FindObject(node => node is { Kind: Core.ObjectNodeKind.Tree, Column: 2 }).Center, window)!.Value;
+            var inner = graph.TranslatePoint(graph.FindObject(node => node is { Kind: Core.ObjectNodeKind.Tree, Column: 2 }).TopLeft + new Vector(12, 12), window)!.Value;
             window.MouseDown(inner, MouseButton.Left);
             window.MouseUp(inner, MouseButton.Left);
 
@@ -487,6 +487,163 @@ public class WindowTests(ITestOutputHelper output)
             Assert.True(root.Descendants().Count() > 20);
             Assert.DoesNotContain(root.Descendants(), element => element.Name.LocalName == "image");
             window.Close();
+        });
+    }
+
+    [Fact]
+    public async Task ExploresObjects()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        repository.Write("src/main.c", "int main() { return 0; }\n");
+        repository.Write("copy1.txt", "same\n");
+        repository.Write("copy2.txt", "same\n");
+        repository.Git("add", ".");
+        repository.Commit("One", "readme.md", "# Title\n");
+        repository.Git("tag", "-a", "v1", "-m", "Version");
+        var first = ObjectId.Parse(repository.Git("rev-parse", "HEAD"));
+        repository.Commit("Two", "readme.md", "# Other title\n");
+        var second = ObjectId.Parse(repository.Git("rev-parse", "HEAD"));
+        ObjectId Find(string name) => ObjectId.Parse(repository.Git("rev-parse", name));
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow { Width = 1400, Height = 800 };
+            window.Show();
+            var (graph, details) = (GetGraph(window), GetDetails(window));
+            graph.PrefersReducedMotion = () => true;
+            string Name() => Avalonia.Automation.AutomationProperties.GetName(graph)!["Commit graph, ".Length..];
+            void PressKey(PhysicalKey key) => window.KeyPressQwerty(key, RawInputModifiers.None);
+            async Task PressUntil(PhysicalKey key, string name)
+            {
+                PressKey(key);
+                await WaitUntilAsync(() => Name().StartsWith(name));
+            }
+
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("2 commits, 0"));
+            FindBox(window, "FilesBox").IsChecked = false;
+            Assert.False(FindBox(window, "IndexBox").IsEnabled);
+            graph.Focus(NavigationMethod.Tab);
+            PressKey(PhysicalKey.F9);
+            // HEAD is selected, so the objects of later commits will appear as well.
+            await WaitUntilAsync(() => graph.HasObject(node => node.Kind == ObjectNodeKind.Tree) && Name() == "HEAD");
+
+            // Two names lead to the same blob.
+            var copy = Find("HEAD:copy1.txt");
+            Assert.Equal(["copy1.txt", "copy2.txt"], graph.Content!.Objects.Edges.Where(edge => edge.Target.Id == copy).Select(edge => edge.Name));
+            Click(window, graph.FindObject(node => node.Id == copy).Center);
+            await WaitUntilAsync(() => details.AllText.EndsWith("same"));
+            Assert.Contains("Git stores it only once", details.AllText);
+            Assert.Contains("5 bytes", details.AllText);
+            Assert.Contains(copy.ToString(), details.AllText);
+            Assert.Equal(second, graph.Content.SelectedCommit);
+            TakePicture(window, "100-blob");
+            details.FollowLink($"copy2.txt in tree {Find("HEAD:").ToShortString()}");
+            await WaitUntilAsync(() => Name() == $"tree {Find("HEAD:").ToShortString()}" && details.AllText.Contains("100644 blob"));
+            Assert.Contains($"040000 tree {Find("HEAD:src").ToShortString()} src", details.AllText);
+
+            // The same with the keyboard, from the commit through the refs to the objects and back.
+            PressKey(PhysicalKey.Escape);
+            await WaitUntilAsync(() => Name() == "HEAD");
+            await PressUntil(PhysicalKey.ArrowRight, "tree");
+            await PressUntil(PhysicalKey.ArrowRight, "blob " + copy.ToShortString() + ", copy1.txt and copy2.txt");
+            await PressUntil(PhysicalKey.ArrowDown, "blob");
+            await PressUntil(PhysicalKey.ArrowDown, $"tree {Find("HEAD:src").ToShortString()}, src, collapsed");
+            PressKey(PhysicalKey.Enter);
+            await WaitUntilAsync(() => Name().EndsWith("src, expanded"));
+            await PressUntil(PhysicalKey.ArrowRight, $"blob {Find("HEAD:src/main.c").ToShortString()}, main.c");
+            TakePicture(window, "101-keyboard");
+            await PressUntil(PhysicalKey.ArrowLeft, "tree");
+            PressKey(PhysicalKey.Space);
+            await WaitUntilAsync(() => Name().EndsWith("src, collapsed"));
+            await PressUntil(PhysicalKey.ArrowLeft, "tree");
+            await PressUntil(PhysicalKey.ArrowLeft, "commit " + second.ToShortString());
+            Assert.InRange(graph.FindCommit(second)!.Value.X, 0, 100);
+
+            // A selected object that disappears leads back to the commit.
+            Click(window, graph.FindObject(node => node.Id == copy).Center);
+            await WaitUntilAsync(() => Name().StartsWith("blob"));
+            PressKey(PhysicalKey.F9);
+            await WaitUntilAsync(() => Name().StartsWith("commit " + second.ToShortString()));
+            Assert.Empty(graph.Content!.Objects.Nodes);
+            PressKey(PhysicalKey.F9);
+
+            // A staged file is already a blob, and the previous version is lost.
+            FindBox(window, "IndexBox").IsChecked = true;
+            FindBox(window, "DanglingBox").IsChecked = true;
+            foreach (var content in new[] { "first\n", "second\n" })
+            {
+                repository.Write("staged.txt", content);
+                repository.Git("add", "staged.txt");
+            }
+            var staged = Find(":staged.txt");
+            await WaitUntilAsync(() => graph.HasObject(node => node.Id == staged) && graph.HasObject(node => node.IsDangling));
+            Assert.Equal("4 unchanged files", graph.Content!.Objects.Nodes.Single(node => node.Kind == ObjectNodeKind.Summary).Text);
+            Click(window, graph.FindObject(node => node.IsDangling).Center);
+            await WaitUntilAsync(() => details.AllText.Contains("Content\nfirst"));
+            Assert.Contains("staged again with other content", details.AllText);
+            TakePicture(window, "102-index");
+            Click(window, graph.FindObject(node => node.Kind == ObjectNodeKind.Index).Center);
+            await WaitUntilAsync(() => Name().StartsWith("index"));
+            Click(window, graph.FindObject(node => node.Kind == ObjectNodeKind.Summary).Center);
+            await WaitUntilAsync(() => graph.Content!.Objects.Edges.Count(edge => edge.Source?.Kind == ObjectNodeKind.Index) == 5);
+            TakePicture(window, "103-index-expanded");
+            FindBox(window, "IndexBox").IsChecked = false;
+            FindBox(window, "DanglingBox").IsChecked = false;
+
+            // Two pinned commits are compared.
+            PressKey(PhysicalKey.Escape);
+            PressKey(PhysicalKey.Digit0);
+            Click(window, graph.FindCommit(first)!.Value);
+            await WaitUntilAsync(() => details.AllText.Contains("Pin objects") && graph.HasObject(node => node.Kind == ObjectNodeKind.Tag));
+            Assert.Equal(first, Assert.Single(graph.Content!.Objects.Tags).Commit.Commit.Id);
+            Pin();
+            await WaitUntilAsync(() => details.AllText.Contains("Unpin objects"));
+            Click(window, graph.FindCommit(second)!.Value);
+            await WaitUntilAsync(() => details.AllText.Contains(second.ToString()));
+            Pin();
+            await WaitUntilAsync(() => graph.HasObject(node => node.Use == ObjectUse.Both) && graph.HasObject(node => node.Use == ObjectUse.OnlyNewer) && graph.HasObject(node => node.Use == ObjectUse.OnlyOlder));
+            TakePicture(window, "104-pinned");
+            Click(window, graph.FindObject(node => node.Kind == ObjectNodeKind.Tag).Center);
+            await WaitUntilAsync(() => details.AllText.Contains("tagger Ada"));
+
+            // In the horizontal arrangement the objects are below.
+            FindBox(window, "HorizontalBox").IsChecked = true;
+            await WaitUntilAsync(() => graph.Content!.View.IsHorizontal);
+            Assert.True(graph.FindObject(node => node.Kind == ObjectNodeKind.Tree).Top > graph.FindCommit(first)!.Value.Y + 60);
+            TakePicture(window, "105-horizontal");
+            PressKey(PhysicalKey.Escape);
+            await WaitUntilAsync(() => Name().StartsWith("commit " + second.ToShortString()));
+            await PressUntil(PhysicalKey.ArrowDown, "tree");
+            await PressUntil(PhysicalKey.ArrowUp, "commit");
+            FindBox(window, "HorizontalBox").IsChecked = false;
+
+            Assert.True(FindBox(window, "AllObjectsBox").IsEnabled);
+            FindBox(window, "AllObjectsBox").IsChecked = true;
+            await WaitUntilAsync(() => graph.HasObject(node => node.Id == Find("HEAD:src/main.c")));
+            TakePicture(window, "106-all");
+
+            // An image does not become text, and a long text does not block the window.
+            repository.GitBytes(["hash-object", "-w", "--stdin"], "\0binary");
+            repository.Commit("Long", "long.txt", string.Concat(Enumerable.Range(0, 20_000).Select(i => $"Line number {i}\n")));
+            await WaitUntilAsync(() => graph.HasObject(node => node.Id == Find("HEAD:long.txt")));
+            var time = Stopwatch.StartNew();
+            graph.FitToWindow();
+            time.Restart();
+            Click(window, graph.FindObject(node => node.Id == Find("HEAD:long.txt")).Center);
+            await WaitUntilAsync(() => details.AllText.Contains("Only the beginning"));
+            TakePicture(window, "107-long");
+            output.WriteLine($"Long text after {time.ElapsedMilliseconds} ms");
+            time.Restart();
+            for (var i = 0; i < 10; i++) TakePicture(window, "107-long");
+            output.WriteLine($"Next picture after {time.ElapsedMilliseconds / 10} ms");
+
+            // Another repository begins without objects.
+            await window.OpenAsync(repository.Root);
+            Assert.False(FindBox(window, "ObjectsBox").IsChecked);
+            window.Close();
+
+            void Pin() => details.GetVisualDescendants().OfType<Button>().First(button => button.Content as string == "Pin objects")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         });
     }
 

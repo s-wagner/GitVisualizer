@@ -14,6 +14,9 @@ public sealed class GraphView : Control
     private const double MinScale = 0.05;
     private const double MaxScale = 4;
 
+    /// <summary>Part of an object that contains the sign for expanding it.</summary>
+    private const double ToggleWidth = 24;
+
     private readonly TextCache _texts = new();
     private GraphContent? _content;
     private GraphScene? _scene;
@@ -31,7 +34,7 @@ public sealed class GraphView : Control
     {
         ClipToBounds = true;
         Focusable = true;
-        AutomationProperties.SetHelpText(this, "Use the arrow keys to select commits and refs.");
+        AutomationProperties.SetHelpText(this, "Use the arrow keys to select commits, refs and objects.");
         UpdateAccessibleName();
     }
 
@@ -39,7 +42,9 @@ public sealed class GraphView : Control
     public event Action<Selection?>? Selected;
 
     public event Action<ObjectId>? SectionClicked;
-    public event Action<ObjectId>? TreeClicked;
+
+    /// <summary>Raised with the tree whose entries should be displayed or hidden, null for the index.</summary>
+    public event Action<ObjectId?>? ObjectToggled;
 
     /// <summary>Raised if the user opens the context menu of an element.</summary>
     public event Action<Selection>? MenuRequested;
@@ -113,6 +118,7 @@ public sealed class GraphView : Control
             CommitSelection { Id: var id } => $"commit {id.ToShortString()} {_content.State.Commits[id].Subject}"
                 + (_content.State.UnreachableCommits.Contains(id) ? ", unreachable" : "")
                 + string.Concat(GetTargets(id).Select(target => ", " + Describe(target))),
+            ObjectViewSelection => SelectedBox is { } box ? DescribeObject(box.Node) : "",
             { } selection => Describe(selection),
             _ => "nothing selected"
         };
@@ -124,6 +130,22 @@ public sealed class GraphView : Control
             HeadSelection { Worktree: { } worktree } => $"HEAD of worktree {worktree}",
             _ => "HEAD"
         };
+    }
+
+    private GraphScene.Box? SelectedBox =>
+        _content?.Selection is ObjectViewSelection selection ? _scene?.Boxes.FirstOrDefault(box => selection.Matches(box.Node)) : null;
+
+    private string DescribeObject(ObjectNode node)
+    {
+        var kind = node.Kind == ObjectNodeKind.Submodule ? "commit of a submodule" : node.Kind.ToString().ToLowerInvariant();
+        var names = _content!.Objects.Edges.Where(edge => edge.Target == node && edge.Name.Length > 0).Select(edge => edge.Name).Distinct().ToList();
+        string?[] parts =
+        [
+            $"{kind} {node.Id?.ToShortString()}".Trim(), names.Count > 0 ? string.Join(" and ", names) : null,
+            node.CanToggle ? node.IsExpanded ? "expanded" : "collapsed" : null, node.IsDangling ? "unreachable" : null,
+            node.Use switch { ObjectUse.Both => "in both commits", ObjectUse.OnlyNewer => "only in the newer commit", ObjectUse.OnlyOlder => "only in the older commit", _ => null }
+        ];
+        return string.Join(", ", parts.OfType<string>());
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => new ControlAutomationPeer(this);
@@ -188,7 +210,7 @@ public sealed class GraphView : Control
     }
 
     /// <summary>The newest commits are at the start, in the horizontal arrangement on the right.</summary>
-    private double GetStartX(double width) => Math.Min(0, width - (_scene?.Extent.Width ?? 0) * _scale);
+    private double GetStartX(double width) => Math.Min(0, width - (_scene?.TotalWidth ?? 0) * _scale);
 
     private bool IsAtStart() => IsHorizontal ? _offset.X <= GetStartX(Bounds.Width) + 1 : _offset.Y >= -1;
 
@@ -224,7 +246,14 @@ public sealed class GraphView : Control
         if (_scene?.FindCommit(id) is not { } position) return;
         var screen = ToScreen(position);
         var area = new Rect(Bounds.Size).Deflate(new Thickness(Math.Min(60, Bounds.Width / 4), Math.Min(40, Bounds.Height / 4)));
-        if (!area.Contains(IsHorizontal ? screen : screen.WithX(area.X))) Center(position);
+        if (!area.Contains(IsHorizontal || screen.X < 0 ? screen : screen.WithX(area.X))) Center(position);
+    }
+
+    /// <summary>Shows the selected object or its commit after the user has followed a link.</summary>
+    public void BringSelectionIntoView()
+    {
+        if (SelectedBox is { } box) ScrollTo(ToScreen(box.Bounds).Inflate(16));
+        else if (_content?.SelectedCommit is { } id) BringIntoView(id);
     }
 
     /// <summary>Returns false if the commit is not displayed.</summary>
@@ -239,12 +268,20 @@ public sealed class GraphView : Control
     private void ScrollTo(ObjectId id)
     {
         if (_scene?.FindCommit(id) is not { } position) return;
-        var screen = ToScreen(position);
         var margin = GraphScene.RowHeight * _scale * 0.8;
-        Pan(new Vector(IsHorizontal ? GetShift(screen.X, Bounds.Width, margin * 2) : 0, GetShift(screen.Y, Bounds.Height, margin)));
+        var area = new Rect(ToScreen(position), default(Size)).Inflate(new Thickness(margin * 2, margin));
+        // The texts on the right of the commits are more important than a commit in a lane that is far away.
+        // Only if the objects were displayed before, it can be outside on the left.
+        var x = area.Center.X < 0 ? _offset.X : 0;
+        ScrollTo(IsHorizontal ? area : new Rect(x, area.Y, 0, area.Height));
+    }
 
-        static double GetShift(double value, double size, double margin) =>
-            value < margin ? margin - value : value > size - margin ? Math.Max(size - margin, margin) - value : 0;
+    private void ScrollTo(Rect area)
+    {
+        Pan(new Vector(GetShift(area.Left, area.Right, Bounds.Width), GetShift(area.Top, area.Bottom, Bounds.Height)));
+
+        // If there is not enough room, the beginning is more important.
+        static double GetShift(double start, double end, double size) => start < 0 || end - start > size ? -start : end > size ? size - end : 0;
     }
 
     private void Center(Point position)
@@ -396,6 +433,11 @@ public sealed class GraphView : Control
         base.OnKeyDown(e);
         if (e.Handled || e.KeyModifiers is not (KeyModifiers.None or KeyModifiers.Shift)) return;
         var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
+        if (SelectedBox is { } box && HandleObjectKey(e.Key, box))
+        {
+            e.Handled = true;
+            return;
+        }
         switch (e.Key)
         {
             case Key.Up: if (IsHorizontal) SelectRef(1); else SelectCommit(-1); break;
@@ -436,7 +478,59 @@ public sealed class GraphView : Control
     {
         if (_content is not { SelectedCommit: { } id } content) return;
         List<Selection> targets = [new CommitSelection(id), .. GetTargets(id)];
-        Selected?.Invoke(targets[Math.Clamp(targets.IndexOf(content.Selection!) + distance, 0, targets.Count - 1)]);
+        var index = targets.IndexOf(content.Selection!) + distance;
+        // The objects are behind the last ref or, in the horizontal arrangement, below the commit.
+        if (index == (IsHorizontal ? -1 : targets.Count) && _scene!.Boxes.FirstOrDefault(box => box.Node == FindRoot(id)) is { } root) SelectBox(root);
+        else Selected?.Invoke(targets[Math.Clamp(index, 0, targets.Count - 1)]);
+    }
+
+    private ObjectNode? FindRoot(ObjectId commit) => _content!.Objects.Edges.FirstOrDefault(edge => edge.Commit?.Commit.Id == commit)?.Target;
+
+    /// <summary>Moves along the edges with left and right and inside of a column with up and down.</summary>
+    /// <returns>False if the key has the same meaning as without a selected object.</returns>
+    private bool HandleObjectKey(Key key, GraphScene.Box box)
+    {
+        var (node, objects) = (box.Node, _content!.Objects);
+        switch (key)
+        {
+            case Key.Enter or Key.Space:
+                if (node.CanToggle) ObjectToggled?.Invoke(node.Id);
+                return true;
+            case Key.Right:
+                if (objects.Edges.FirstOrDefault(edge => edge.Source == node && edge.Target.Kind != ObjectNodeKind.Summary) is { } child) SelectNode(child.Target);
+                else if (node is { CanToggle: true, IsExpanded: false }) ObjectToggled?.Invoke(node.Id);
+                return true;
+            case Key.Left:
+                if (objects.Edges.FirstOrDefault(edge => edge.Target == node) is { } parent)
+                {
+                    if (parent.Source is { } source) SelectNode(source);
+                    else LeaveObjects(parent.Commit!);
+                }
+                else if (objects.Tags.FirstOrDefault(edge => edge.Tag == node) is { } tag) LeaveObjects(tag.Commit);
+                return true;
+            case Key.Up or Key.Down:
+                var column = _scene!.Boxes.Where(other => other.Node.Column == node.Column && other.Node.Kind != ObjectNodeKind.Summary).OrderBy(other => other.Node.Y).ToList();
+                var index = column.IndexOf(box) + (key == Key.Up ? -1 : 1);
+                if (index >= 0 && index < column.Count) SelectBox(column[index]);
+                else if (index < 0 && IsHorizontal && _content.SelectedCommit is { } id && _content.History.ById.TryGetValue(id, out var commit)) LeaveObjects(commit);
+                return true;
+            default:
+                return false;
+        }
+
+        void SelectNode(ObjectNode target) => SelectBox(_scene!.Boxes.First(other => other.Node == target));
+
+        void LeaveObjects(CommitNode commit)
+        {
+            Selected?.Invoke(new CommitSelection(commit.Commit.Id));
+            ScrollTo(commit.Commit.Id);
+        }
+    }
+
+    private void SelectBox(GraphScene.Box box)
+    {
+        Selected?.Invoke(ObjectViewSelection.Create(box.Node));
+        ScrollTo(ToScreen(box.Bounds).Inflate(16));
     }
 
     private void Click(Point position)
@@ -444,7 +538,10 @@ public sealed class GraphView : Control
         if (_scene is null) return;
         if (_scene.Boxes.FirstOrDefault(box => box.Bounds.Contains(position)) is { } box)
         {
-            if (box.Node is { Kind: ObjectNodeKind.Tree, IsDangling: false, Column: > 0 }) TreeClicked?.Invoke(box.Node.Id!.Value);
+            // The sign at the beginning displays or hides the entries. The files that are only counted belong to the index.
+            if (box.Node.CanToggle && position.X < box.Bounds.Left + ToggleWidth) ObjectToggled?.Invoke(box.Node.Id);
+            else if (box.Node.Kind == ObjectNodeKind.Summary) ObjectToggled?.Invoke(null);
+            else Selected?.Invoke(ObjectViewSelection.Create(box.Node));
             return;
         }
         if (FindNode(position) is { Kind: CommitNodeKind.Section } section) SectionClicked?.Invoke(section.Commit.Id);
@@ -454,6 +551,7 @@ public sealed class GraphView : Control
     private Selection? FindElement(Point position)
     {
         if (_scene is null) return null;
+        if (_scene.Boxes.FirstOrDefault(box => box.Bounds.Contains(position)) is { } clicked) return ObjectViewSelection.Create(clicked.Node);
         if (_scene.Labels.FirstOrDefault(label => label.Target is not null && label.Bounds.Contains(position)) is { } found) return found.Target;
         return FindNode(position) is { Kind: not CommitNodeKind.Section } node ? new CommitSelection(node.Commit.Id) : null;
     }

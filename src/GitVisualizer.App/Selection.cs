@@ -35,3 +35,26 @@ public sealed record HeadSelection(string? Worktree) : Selection
     public Head? Find(RepositoryState state) =>
         Worktree is null ? state.Head : state.OtherWorktrees.FirstOrDefault(other => other.Worktree == Worktree)?.Head;
 }
+
+/// <summary>An element of the object view. It only exists as long as it is displayed.</summary>
+public abstract record ObjectViewSelection : Selection
+{
+    public abstract bool Matches(ObjectNode node);
+
+    // Whether the element is displayed is decided by the session.
+    public override bool IsValid(RepositoryState state) => true;
+    public override ObjectId? GetCommit(RepositoryState state) => null;
+
+    public static ObjectViewSelection Create(ObjectNode node) => node.Id is { } id ? new ObjectItemSelection(id) : new IndexSelection();
+}
+
+public sealed record ObjectItemSelection(ObjectId Id) : ObjectViewSelection
+{
+    public override bool Matches(ObjectNode node) => node.Id == Id;
+}
+
+/// <summary>The index or the files that are summarized there.</summary>
+public sealed record IndexSelection : ObjectViewSelection
+{
+    public override bool Matches(ObjectNode node) => node.Kind == ObjectNodeKind.Index;
+}

@@ -53,8 +53,13 @@ internal static class Explanations
         ["Worktree"] = "An additional [working directory] of the same [repository], created with git worktree. Each one has its own [HEAD] and its own [index], but all share the same [commits|commit] and [branches|branch]."
     }.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase);
 
-    public const string Index =
-        "The [index] is the proposal for the next [commit]. There are three places: you edit files in the [working directory], git add copies their content to the index, and git commit turns the index into a commit.\n"
+    private const string IndexPurpose =
+        "The [index] is the proposal for the next [commit]. There are three places: you edit files in the [working directory], git add copies their content to the index, and git commit turns the index into a commit.\n";
+
+    public const string IndexObject = IndexPurpose
+        + "The index contains a name and the [hash] of a [blob] for every file. So git add already creates the blob, and git commit only adds the [trees|tree] and the commit.";
+
+    public const string Index = IndexPurpose
         + "This list only contains files that differ from the last commit. GitVisualizer does not display the [working directory]. If you miss a change, you probably have not run git add yet. git status shows such files.";
 
     public const string LastCommit =
@@ -91,6 +96,23 @@ internal static class Explanations
         RefKind.Tag =>
             "A [tag] gives a [commit] a fixed name. This lightweight tag is only a pointer without any further information. In contrast to a [branch] it does not move.",
         _ => "This is another kind of [ref]. Git and other programs use such names for their own purposes, for example for notes."
+    };
+
+    /// <param name="nameCount">Number of different names under which the object is displayed.</param>
+    public static string Explain(ObjectNode node, int nameCount) => node.Kind switch
+    {
+        ObjectNodeKind.Tree =>
+            "A [tree] represents a folder. It contains names together with the [hashes|hash] of other trees and [blobs|blob], just like the content below. If nothing changes inside of a folder, the next [commit] uses the same tree again.",
+        ObjectNodeKind.Tag =>
+            "This is the [object] of an [annotated tag]. It contains a message and the [hash] of a [commit]. The [ref] with the name of the tag points to this object.",
+        ObjectNodeKind.Submodule =>
+            "This is a [commit] of another [repository], which is included as a [submodule]. Only its [hash] is stored here, so its content cannot be displayed.",
+        _ when node.IsDangling =>
+            "A [blob] contains the content of a file. This one is not used any more, for example because the file was staged again with other content. The [garbage collection] removes it after some time.",
+        _ when nameCount > 1 =>
+            "A [blob] contains the content of a file, but not its name. Several files have the same content here, so Git stores it only once. The names are part of the [trees|tree], therefore they are written at the lines.",
+        _ =>
+            "A [blob] contains the content of a file, but not its name. The name is part of the [tree], therefore it is written at the line. As long as the content is the same, all [commits|commit] use the same blob."
     };
 
     public static string Explain(HeadSelection selection, Head head)

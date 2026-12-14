@@ -6,10 +6,11 @@ using GitVisualizer.Core;
 
 namespace GitVisualizer.App;
 
-/// <summary>Displays the details of the selected commit or ref.</summary>
+/// <summary>Displays the details of the selected commit, ref or object.</summary>
 public sealed class DetailsView : UserControl
 {
     private const int MaxFiles = 500;
+    private const int MaxSources = 10;
     private const int MaxCachedChanges = 100;
     private const int MaxMessageLength = 20_000;
 
@@ -21,6 +22,7 @@ public sealed class DetailsView : UserControl
     // Commits never change, so the result remains valid.
     private readonly Dictionary<ObjectId, TreeChanges> _changes = [];
     private readonly Dictionary<ObjectId, TagObject> _tags = [];
+    private (ObjectId Id, ObjectContent Content)? _object;
     private GraphContent? _content;
     private RepositorySession? _session;
 
@@ -38,6 +40,11 @@ public sealed class DetailsView : UserControl
 
     public event Action<string>? CopyRequested;
 
+    /// <summary>Raised with a commit whose objects should stay visible or not.</summary>
+    public event Action<ObjectId>? PinToggled;
+
+    internal static string GetPinText(GraphContent content, ObjectId id) => content.PinnedCommits.Contains(id) ? "Unpin objects" : "Pin objects";
+
     public void Show(GraphContent? content, RepositorySession? session)
     {
         var offset = content?.Selection == _content?.Selection ? _scroll.Offset : default;
@@ -45,6 +52,7 @@ public sealed class DetailsView : UserControl
         {
             _changes.Clear();
             _tags.Clear();
+            _object = null;
         }
         _content = content;
         _session = session;
@@ -54,6 +62,7 @@ public sealed class DetailsView : UserControl
             case CommitSelection { Id: var id }: AddCommit(content.State.Commits[id]); break;
             case RefSelection selection: AddRef(selection.Find(content.State)!); break;
             case HeadSelection selection: AddHead(selection, selection.Find(content.State)!); break;
+            case ObjectViewSelection selection: AddObject(content.Objects.Nodes.First(selection.Matches)); break;
             default: Add(CreateText(content is null ? "No repository is open." : "Select a commit, a ref or an event to see its details.", isPale: true)); break;
         }
         _scroll.Offset = offset;
@@ -89,6 +98,8 @@ public sealed class DetailsView : UserControl
         AddExplanation(Explanations.Explain(commit, state));
         if (_content.LostCommit is { } lost) AddLostCommit(lost);
         AddHash("Hash", commit.Id);
+        if (_content.Objects.Edges.Any(edge => edge.Commit?.Commit.Id == commit.Id)) AddField("Tree", CreateLink($"tree {commit.Tree.ToShortString()}", new ObjectItemSelection(commit.Tree)));
+        AddPin(commit.Id);
 
         var message = commit.Message.TrimEnd();
         if (message.Length > MaxMessageLength) message = message[..MaxMessageLength] + "…";
@@ -199,6 +210,89 @@ public sealed class DetailsView : UserControl
         if (!changes.IsComplete) panel.Children.Add(CreateText("The list is incomplete because objects are missing or there are too many files.", isPale: true));
         return panel;
     }
+
+    private void AddPin(ObjectId id)
+    {
+        if (_content is not { ObjectView.ShowObjects: true } content) return;
+        var button = new Button { Content = GetPinText(content, id), FontSize = 12, Padding = new Thickness(8, 2) };
+        button.Click += (_, _) => PinToggled?.Invoke(id);
+        var isPinned = content.PinnedCommits.Contains(id);
+        var note = isPinned && content.PinnedCommits.Length == 2 ? "Two commits are pinned, so their objects are compared: new, old or in both."
+            : isPinned ? "The objects of this commit stay visible. Pin exactly one other commit to compare them."
+            : "Keeps the objects of this commit visible if you select something else.";
+        AddField("Objects", button, CreateText(note, isPale: true));
+    }
+
+    private void AddObject(ObjectNode node)
+    {
+        var (content, state) = (_content!, _content!.State);
+        if (node.Id is not { } id)
+        {
+            AddTitle("Index");
+            AddExplanation(Explanations.IndexObject);
+            if (content.Files is { } files)
+                AddField("Files", CreateText($"{files.Changes.Length} staged, {files.Unchanged.Length} with the same content as in the last commit"));
+            return;
+        }
+        AddTitle(node.Kind == ObjectNodeKind.Submodule ? $"Commit {id.ToShortString()} of a submodule" : $"{node.Kind} {id.ToShortString()}");
+        if (node.IsDangling) Add(CreateText("Unreachable: no commit, tag or staged file leads to this object any more. It exists until Git removes it.", isPale: true));
+        var names = content.Objects.Edges.Where(edge => edge.Target == node && edge.Name.Length > 0).ToList();
+        AddExplanation(Explanations.Explain(node, names.Select(edge => edge.Name).Distinct().Count()));
+        AddHash("Hash", id);
+        if (node.Use != ObjectUse.Unknown)
+        {
+            AddField("Pinned commits", CreateText(node.Use switch
+            {
+                ObjectUse.Both => "Both use this object.", ObjectUse.OnlyNewer => "Only the newer one uses this object.", _ => "Only the older one uses this object."
+            }));
+        }
+
+        var sources = new List<Control>();
+        sources.AddRange(content.Objects.Edges.Where(edge => edge.Target == node && edge.Commit is not null).Select(edge => CreateCommitLink(edge.Commit!.Commit.Id, "its root tree")));
+        sources.AddRange(names.Take(MaxSources).Select(edge => CreateLink(
+            $"{edge.Name} in {(edge.Source!.Id is { } source ? $"tree {source.ToShortString()}" : "the index")}", ObjectViewSelection.Create(edge.Source))));
+        if (names.Count > MaxSources) sources.Add(CreateText($"{names.Count - MaxSources} more", isPale: true));
+        // Other commits can use the same object, but nobody knows which ones without searching everything.
+        if (sources.Count > 0) AddField("Displayed references to this object", [.. sources]);
+        if (content.Objects.Tags.FirstOrDefault(tag => tag.Tag == node) is { } target)
+            AddField("Refers to", CreateCommitLink(target.Commit.Commit.Id, ""));
+        if (node.Kind != ObjectNodeKind.Submodule) AddContent(id);
+    }
+
+    private async void AddContent(ObjectId id)
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        Add(panel);
+        if (_object is not var (known, content) || known != id)
+        {
+            var session = _session!;
+            var read = await session.ReadContentAsync(id);
+            if (session != _session) return;
+            if (read is null)
+            {
+                panel.Children.Add(CreateText("The content cannot be read. The object is missing or damaged.", isPale: true));
+                return;
+            }
+            _object = (id, content = read);
+        }
+        panel.Children.Add(CreateField("Size", CreateText(content.Size == 1 ? "1 byte" : $"{content.Size.ToString("N0", CultureInfo.InvariantCulture)} bytes")));
+        panel.Children.Add(CreateField("Content", content switch
+        {
+            { Kind: ContentKind.TooLarge } => CreateText("This object is too large to be displayed.", isPale: true),
+            { Text: null } => CreateText("Binary data, which cannot be displayed as text.", isPale: true),
+            { Text.Length: 0 } => CreateText("Empty", isPale: true),
+            // The last line break would look like an empty line.
+            _ => CreateContent(content.Text.EndsWith('\n') ? content.Text[..^1] : content.Text)
+        }));
+        if (content.Kind == ContentKind.Utf16Text) panel.Children.Add(CreateText("Encoded as UTF-16. Git treats such files as binary data.", isPale: true));
+        if (content.IsShortened) panel.Children.Add(CreateText("Only the beginning is displayed.", isPale: true));
+    }
+
+    private static Border CreateContent(string text) => new()
+    {
+        Background = Palette.Panel, BorderBrush = Palette.Border, BorderThickness = new Thickness(1), Padding = new Thickness(8, 6),
+        Child = new SelectableTextBlock { Text = Clean(text), FontFamily = HashFont, FontSize = 12, TextWrapping = TextWrapping.Wrap }
+    };
 
     private void AddRef(Ref r)
     {

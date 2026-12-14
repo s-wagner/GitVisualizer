@@ -46,8 +46,10 @@
               <CheckBox Name="ExplanationsBox" Content="Explanations" />
               <CheckBox Name="EmailBox" Content="E-mail addresses" />
               <Separator Margin="0,6" />
-              <CheckBox Name="IndexBox" Content="Index as object" />
+              <TextBlock Text="Together with Objects:" FontSize="12" Margin="0,0,0,2" />
+              <CheckBox Name="IndexBox" Content="Index" />
               <CheckBox Name="DanglingBox" Content="Unreachable objects" />
+              <CheckBox Name="AllObjectsBox" Content="Objects of all commits" ToolTip.Tip="Only available for up to 300 objects" ToolTip.ShowOnDisabled="True" />
               <Separator Margin="0,6" />
               <Grid ColumnDefinitions="90,130" RowDefinitions="Auto,Auto,Auto" RowSpacing="4">
                 <TextBlock Text="Size" VerticalAlignment="Center" />
@@ -65,7 +67,7 @@
           </Flyout>
         </Button.Flyout>
       </Button>
-      <CheckBox Name="ObjectsBox" Content="Objects" Margin="0,0,16,6" />
+      <CheckBox Name="ObjectsBox" Content="Objects" ToolTip.Tip="Show the trees and blobs of the selected commit (F9)" Margin="0,0,16,6" />
       <Button Name="ExportButton" Content="Export..." ToolTip.Tip="Save the visible part of the graph as a picture" Margin="0,0,4,6" />
       <Button Name="PresentButton" Content="Present" ToolTip.Tip="Show only the graph and the last event, larger (F11)" Margin="0,0,4,6" />
       <Button Name="HelpButton" Content="?" ToolTip.Tip="Legend, glossary and keys (F1)" AutomationProperties.Name="Help" Margin="0,0,0,6" />

@@ -25,10 +25,10 @@ public sealed class HelpView : UserControl
 
     private static readonly (string Keys, string Effect)[] Shortcuts =
     [
-        ("F1", "Show or close this help"), ("F5", "Read the repository again"), ("F11", "Start or end the presentation mode"),
+        ("F1", "Show or close this help"), ("F5", "Read the repository again"), ("F9", "Show or hide the objects"), ("F11", "Start or end the presentation mode"),
         ("Ctrl+O", "Open a repository"), ("Home", "Go to HEAD"), ("Ctrl+wheel, + −", "Zoom the graph"), ("0", "Original size"),
-        ("Arrow keys", "Select the next commit along the history or another ref of the same commit"),
-        ("Enter", "Expand or collapse a folder in a list"), ("Esc", "End the presentation mode, close the help or remove the selection")
+        ("Arrow keys", "Select the next commit along the history or another ref of the same commit. Behind the last ref they lead to the objects."),
+        ("Enter", "Expand or collapse a folder or a tree"), ("Esc", "End the presentation mode, close the help or remove the selection")
     ];
 
     private readonly StackPanel _panel = new() { Margin = new Thickness(14, 4, 14, 14), Spacing = 10 };

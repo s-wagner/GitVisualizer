@@ -388,6 +388,27 @@ public sealed class GitRepositoryReader : IRepositoryReader
         }
     }
 
+    public ObjectContent? ReadContent(ObjectId id)
+    {
+        lock (_lock)
+        {
+            using var session = new ReadSession();
+            try
+            {
+                if (_objects.Read(session, id) is not var (type, data)) return null;
+                return type == ObjectType.Tree ? ObjectContent.Create(ObjectParser.ParseTree(id, data), data.Length) : ObjectContent.Create(type, data);
+            }
+            catch (ObjectTooLargeException e)
+            {
+                return new ObjectContent(_objects.ReadType(session, id, []) ?? ObjectType.Blob, e.Size, ContentKind.TooLarge, null, false);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or CorruptDataException)
+            {
+                return null;
+            }
+        }
+    }
+
     public Tree? ReadTree(ObjectId id)
     {
         lock (_lock)

@@ -49,10 +49,17 @@ internal sealed class GraphScene
     private const double LabelHeight = 24;
     private const double LaneTextHeight = 72;
     private const int MaxSubjectLength = 60;
+
+    /// <summary>The objects beside the commits should be visible without scrolling.</summary>
+    private const int MaxSubjectLengthWithObjects = 24;
     private const int MaxLabelLength = 60;
     private const double ObjectWidth = 130;
     private const double ObjectHeight = 24;
     private const double NameWidth = 170;
+
+    /// <summary>Distance between lines that run side by side.</summary>
+    private const double RouteDistance = 5;
+    private const int MaxRoutes = 30;
 
     /// <summary>The dots of <see cref="DashStyle.Dot"/> have no length, so they are invisible without round ends.</summary>
     internal static readonly IDashStyle DottedStyle = new DashStyle([1, 1.5], 0);
@@ -61,6 +68,8 @@ internal sealed class GraphScene
     internal static readonly IPen UnreachableSelectionPen = new Pen(Palette.Accent, 2.5, DashStyle.Dash);
     internal static readonly IPen NodePen = new Pen(Palette.Background, 1.5);
     internal static readonly IPen ObjectPen = new Pen(Palette.PaleText, 1.2);
+    internal static readonly IPen NewObjectPen = new Pen(Palette.BranchBorder, 2.2);
+    internal static readonly IPen OldObjectPen = new Pen(Palette.NoticeBorder, 1.2);
     internal static readonly IPen DashedPen = new Pen(Palette.PaleText, 1.2, DashStyle.Dash);
 
     // The kinds differ in shape and border, not only in color.
@@ -73,6 +82,7 @@ internal sealed class GraphScene
     internal static readonly LabelStyle AnnotatedTagStyle = new(Palette.Text, Palette.TagFill, new Pen(Palette.TagBorder, 2.2), 9);
     internal static readonly LabelStyle OtherRefStyle = new(Palette.Text, Palette.OtherFill, new Pen(Palette.PaleText, 1), 0);
     internal static readonly LabelStyle StashStyle = new(Palette.Text, Palette.StashFill, new Pen(Palette.StashBorder, 1), 0);
+    internal static readonly LabelStyle PinStyle = new(Palette.Text, Palette.Panel, new Pen(Palette.PaleText, 1, DottedStyle), 0);
     internal static readonly LabelStyle NoticeStyle = new(Palette.NoticeText, Palette.NoticeFill, new Pen(Palette.NoticeBorder, 1, DottedStyle), 0);
 
     // Elements with the same key in two scenes represent the same thing, so one can be moved to the position of the other.
@@ -92,7 +102,7 @@ internal sealed class GraphScene
     public sealed record Box(Rect Bounds, IBrush Fill, IPen Pen, double Radius, ObjectNode Node);
 
     /// <param name="PointsToBranch">True for a HEAD that points to the branch before it, all others point to the commit.</param>
-    private sealed record RefLabel(string Text, LabelStyle Style, Selection Target, bool PointsToBranch = false);
+    private sealed record RefLabel(string Text, LabelStyle Style, Selection? Target, bool PointsToBranch = false);
 
     private readonly GraphContent _content;
     private readonly TextCache _texts;
@@ -100,7 +110,9 @@ internal sealed class GraphScene
     private readonly double _top;
     private readonly double[] _laneY = [];
     private readonly ILookup<ObjectId, Ref> _refs;
+    private readonly double _objectWidth = ObjectWidth;
     private double _objectsLeft;
+    private double _objectsTop;
     private ObjectId? _owner;
     private int _ownerTextCount;
 
@@ -126,11 +138,16 @@ internal sealed class GraphScene
         foreach (var node in content.History.Nodes) AddCommit(node, labels[node.Row]);
         _objectsLeft += 70;
         _owner = null;
-        if (!_isHorizontal) AddObjects(content.Objects);
+        var historyHeight = _isHorizontal ? _laneY.LastOrDefault(_top) + LaneTextHeight : GetY(content.Objects.Height);
+        _objectsTop = historyHeight;
+        // A compared object needs room for an additional word.
+        if (content.Objects.Nodes.Any(node => node.Use != ObjectUse.Unknown)) _objectWidth += 40;
+        AddObjects(content.Objects);
 
+        var right = Boxes.Select(box => box.Bounds.Right).DefaultIfEmpty(0).Max() + 20;
         Extent = _isHorizontal
-            ? new Size(TotalWidth, _laneY.LastOrDefault(_top) + LaneTextHeight)
-            : new Size(Boxes.Select(box => box.Bounds.Right).Append(_objectsLeft).Max() + 20, GetY(content.Objects.Height));
+            ? new Size(Boxes.Count == 0 ? TotalWidth : Math.Max(TotalWidth, right), Boxes.Count == 0 ? historyHeight : GetObjectY(content.Objects.ObjectsHeight))
+            : new Size(Math.Max(right, _objectsLeft + 20), historyHeight);
     }
 
     public List<Line> Lines { get; } = [];
@@ -139,7 +156,9 @@ internal sealed class GraphScene
     public List<Box> Boxes { get; } = [];
     public Size Extent { get; }
 
-    private double TotalWidth => Math.Max(1, _content.History.Nodes.Length) * ColumnWidth;
+    /// <summary>Width of the history in the horizontal arrangement. The objects below can be wider.</summary>
+    public double TotalWidth => Math.Max(1, _content.History.Nodes.Length) * ColumnWidth;
+
     private double TextLeft => LeftMargin + _content.History.LaneCount * LaneWidth + 4;
     private double GetY(double row) => _top + TopMargin + row * RowHeight;
 
@@ -200,6 +219,7 @@ internal sealed class GraphScene
             result.AddRange(state.OtherWorktrees.Where(other => other.Head.Branch == r.Name).Select(other => CreateHeadLabel(other.Worktree, pointsToBranch: true)));
         }
         result.AddRange(state.OtherWorktrees.Where(other => other.Head.IsDetached && other.Head.Target == id).Select(other => CreateHeadLabel(other.Worktree)));
+        if (_content.ObjectView.ShowObjects && _content.PinnedCommits.Contains(id)) result.Add(new RefLabel("pinned", PinStyle, null));
         return result;
     }
 
@@ -252,7 +272,8 @@ internal sealed class GraphScene
         else AddVerticalTexts(node, center.Y, textBrush, refs);
     }
 
-    private static string GetSubject(Commit commit) => commit.Subject.Length == 0 ? "(no message)" : Shorten(commit.Subject, MaxSubjectLength);
+    private string GetSubject(Commit commit) => commit.Subject.Length == 0 ? "(no message)"
+        : Shorten(commit.Subject, _content.ObjectView.ShowObjects ? MaxSubjectLengthWithObjects : MaxSubjectLength);
 
     private static string Shorten(string text, int length) => text.Length > length ? text[..(length - 1)] + "…" : text;
 
@@ -276,7 +297,7 @@ internal sealed class GraphScene
             for (var i = 0; i < refs.Count; i++)
             {
                 // One arrow is sufficient for all refs of the commit. Another one would look as if a ref pointed to its neighbor.
-                x = i == 0 || refs[i].PointsToBranch ? AddText("←", Palette.PaleText, x, y) + 8 : x + 10;
+                x = (i == 0 || refs[i].PointsToBranch) && refs[i].Style != PinStyle ? AddText("←", Palette.PaleText, x, y) + 8 : x + 10;
                 x = AddLabel(refs[i].Text, refs[i].Style, x, y, refs[i].Target) + 11;
             }
         }
@@ -332,13 +353,13 @@ internal sealed class GraphScene
         return x + text.Width;
     }
 
-    private void AddShape(FormattedText text, Point position, LabelStyle? style, Selection? target)
+    private void AddShape(FormattedText text, Point position, LabelStyle? style, Selection? target, object? key = null)
     {
         var width = double.IsFinite(text.MaxTextWidth) && text.MaxTextWidth > 0 ? Math.Max(text.MaxTextWidth, text.Width) : text.Width;
         var bounds = new Rect(position, new Size(width, text.Height));
         if (style is not null) bounds = bounds.Inflate(new Thickness(5, 1));
         // The branch that does not exist yet has the same target as HEAD. With the first commit it becomes a normal branch.
-        object? key = style == UnbornStyle ? new RefSelection(_content.State.Head.Branch!) : target is not null ? target : _owner is { } owner ? (owner, _ownerTextCount++) : null;
+        key ??= style == UnbornStyle ? new RefSelection(_content.State.Head.Branch!) : target is not null ? target : _owner is { } owner ? (owner, _ownerTextCount++) : null;
         Labels.Add(new Label(key, _owner, text, position, bounds, style, target, target is not null && target == _content.Selection));
     }
 
@@ -413,57 +434,125 @@ internal sealed class GraphScene
         return geometry;
     }
 
-    private double GetColumnX(int column) => _objectsLeft + column * (ObjectWidth + NameWidth);
+    private double GetColumnX(int column) => _objectsLeft + column * (_objectWidth + NameWidth);
+
+    private double GetObjectY(double row) => _isHorizontal ? _objectsTop + row * RowHeight : GetY(row);
 
     private void AddObjects(ObjectLayout layout)
     {
-        foreach (var edge in layout.Edges) AddObjectEdge(edge);
-        foreach (var node in layout.Nodes)
+        if (layout.Nodes.IsEmpty && layout.DanglingPosition is null) return;
+        if (_isHorizontal) PlaceObjectsBelow(layout);
+        foreach (var edge in layout.Edges.Where(edge => edge.Commit is null)) AddObjectEdge(edge);
+        var routeIndex = 0;
+        foreach (var commit in layout.Edges.Where(edge => edge.Commit is not null))
         {
-            var (name, fill, radius) = node.Kind switch
-            {
-                ObjectNodeKind.Index => ("Index", Palette.IndexFill, 0.0),
-                ObjectNodeKind.Tree => ($"{(node.IsExpanded ? "−" : "+")} tree {node.Id!.Value.ToShortString()}", Palette.TreeFill, 0.0),
-                ObjectNodeKind.Blob => ($"blob {node.Id!.Value.ToShortString()}", Palette.Background, 12.0),
-                ObjectNodeKind.Tag => ($"tag {node.Id!.Value.ToShortString()}", Palette.TagFill, 6.0),
-                _ => ($"commit {node.Id!.Value.ToShortString()}", Palette.OtherFill, 4.0)
-            };
-            if (node.IsDangling && node.Kind == ObjectNodeKind.Tree) name = name[2..];
-            var bounds = new Rect(GetColumnX(node.Column), GetY(node.Y) - ObjectHeight / 2, ObjectWidth, ObjectHeight);
-            Boxes.Add(new Box(bounds, fill, node.IsDangling ? DashedPen : ObjectPen, radius, node));
-            AddText(name, node.IsDangling ? Palette.PaleText : Palette.Text, bounds.Left + 10, GetY(node.Y), isHash: node.Kind != ObjectNodeKind.Index);
+            AddHistoryEdge(commit.Commit!, commit.Target, commit.Y, routeIndex++, 0);
+            var position = 1;
+            foreach (var tag in layout.Tags.Where(tag => tag.Commit == commit.Commit)) AddHistoryEdge(tag.Commit, tag.Tag, tag.Tag.Y, routeIndex++, position++);
         }
-        if (layout.DanglingPosition is { } position) AddText("Unreachable objects", Palette.Text, _objectsLeft, GetY(position));
+        foreach (var node in layout.Nodes) AddBox(node);
+        if (layout.DanglingPosition is { } heading)
+        {
+            var text = layout.HiddenDangling == 0 ? "Unreachable objects" : $"Unreachable objects ({ObjectLayout.MaxDangling} of {ObjectLayout.MaxDangling + layout.HiddenDangling})";
+            AddText(text, Palette.Text, _objectsLeft, GetObjectY(heading));
+        }
+    }
+
+    /// <summary>The objects begin below their commit, unless there is more room on the left.</summary>
+    private void PlaceObjectsBelow(ObjectLayout layout)
+    {
+        var lines = Math.Min(layout.Edges.Count(edge => edge.Commit is not null) + layout.Tags.Length, MaxRoutes);
+        var width = layout.Nodes.Select(node => node.Column).DefaultIfEmpty(0).Max() * (_objectWidth + NameWidth) + _objectWidth;
+        var commits = layout.Edges.Select(edge => edge.Commit).OfType<CommitNode>().Select(commit => FindCommit(commit.Commit.Id)!.Value.X);
+        var left = Math.Min(commits.DefaultIfEmpty(TotalWidth).Min() - 20, TotalWidth - width - 20);
+        _objectsLeft = Math.Max(left, 26 + lines * RouteDistance);
+        _objectsTop += 44 + lines * RouteDistance;
+    }
+
+    private void AddBox(ObjectNode node)
+    {
+        var (name, fill, radius) = node.Kind switch
+        {
+            ObjectNodeKind.Index => ("Index", Palette.IndexFill, 0.0),
+            ObjectNodeKind.Summary => (node.Text!, Palette.Background, 12.0),
+            ObjectNodeKind.Tree => ($"tree {node.Id!.Value.ToShortString()}", Palette.TreeFill, 0.0),
+            ObjectNodeKind.Blob => ($"blob {node.Id!.Value.ToShortString()}", Palette.Background, 12.0),
+            ObjectNodeKind.Tag => ($"tag {node.Id!.Value.ToShortString()}", Palette.TagFill, 6.0),
+            _ => ($"commit {node.Id!.Value.ToShortString()}", Palette.OtherFill, 4.0)
+        };
+        if (node.CanToggle) name = (node.IsExpanded ? "− " : "+ ") + name;
+        var pen = node.IsDangling ? DashedPen : ObjectPen;
+        var use = "";
+        // The word is necessary because nobody should have to rely on the color.
+        if (node.Use == ObjectUse.Both) use = "both";
+        else if (node.Use == ObjectUse.OnlyNewer) (use, fill, pen) = ("new", Palette.BranchFill, NewObjectPen);
+        else if (node.Use == ObjectUse.OnlyOlder) (use, fill, pen) = ("old", Palette.NoticeFill, OldObjectPen);
+        var isSelected = _content.Selection is ObjectViewSelection selection && selection.Matches(node);
+        if (isSelected) pen = node.IsDangling ? UnreachableSelectionPen : SelectionPen;
+
+        var y = GetObjectY(node.Y);
+        var text = _texts.Get(name, node.IsDangling ? Palette.PaleText : Palette.Text, isHash: node.Id is not null);
+        var width = Math.Max(_objectWidth, node.Kind == ObjectNodeKind.Summary ? text.Width + 20 : 0);
+        var bounds = new Rect(GetColumnX(node.Column), y - ObjectHeight / 2, width, ObjectHeight);
+        Boxes.Add(new Box(bounds, fill, pen, radius, node));
+        AddShape(text, new Point(bounds.Left + 10, y - text.Height / 2), null, null, GetKey(node));
+        if (use.Length == 0) return;
+        var useText = _texts.Get(use, Palette.Text);
+        AddShape(useText, new Point(bounds.Right - 8 - useText.Width, y - useText.Height / 2), null, null, (GetKey(node), "use"));
+    }
+
+    /// <summary>Identifies an object in different scenes.</summary>
+    public static object GetKey(ObjectNode node) => (node.Kind, node.Id, node.Text);
+
+    /// <summary>Connects a commit with its root tree or an annotated tag with its commit.</summary>
+    /// <param name="index">In the horizontal arrangement all lines run side by side, so every one needs its own place.</param>
+    private void AddHistoryEdge(CommitNode commit, ObjectNode node, double row, int index, int position)
+    {
+        var isTag = node.Kind == ObjectNodeKind.Tag;
+        var y = GetObjectY(row);
+        var target = new Point(GetColumnX(node.Column), GetObjectY(node.Y));
+        if (!_isHorizontal)
+        {
+            // From the end of the commit text to the root tree.
+            var left = _objectsLeft - 60;
+            var end = Labels.Where(label => label.Commit == commit.Commit.Id).Select(label => label.Bounds.Right + 14).DefaultIfEmpty(left).Max();
+            if (!isTag) AddCurve(new Point(Math.Min(end, left), y), new Point(left + 20, y), target, new Vector(1, 0));
+            else AddCurve(target, new Point(left + 30, target.Y), new Point(Math.Min(end, left), FindCommit(commit.Commit.Id)!.Value.Y + 7), new Vector(-1, 0));
+            return;
+        }
+        var start = FindCommit(commit.Commit.Id)!.Value + new Vector(position * 9, LaneTextHeight - 4);
+        var offset = Math.Min(index, MaxRoutes) * RouteDistance;
+        var (channel, side) = (_objectsTop - 26 - offset, _objectsLeft - 18 - offset);
+        Point[] corners = [start, new(start.X, channel), new(side, channel), new(side, y), new(GetColumnX(0), y), target];
+        if (isTag) Array.Reverse(corners);
+        Point[] points = [corners[0], .. corners.Skip(1).Zip(corners, (end, begin) => new[] { begin, end, end }).SelectMany(part => part)];
+        Lines.Add(CreateLine(null, points, ObjectPen, ObjectPen, ObjectPen.Brush, isTag ? new Vector(0, -1) : new Vector(1, 0)));
     }
 
     private void AddObjectEdge(ObjectEdge edge)
     {
-        var target = new Point(GetColumnX(edge.Target.Column), GetY(edge.Target.Y));
-        var y = GetY(edge.Y);
-        var brush = ObjectPen.Brush!;
-        if (edge.Commit is not null)
-        {
-            // From the end of the commit text to the root tree.
-            var left = _objectsLeft - 60;
-            AddCurve(new Point(left, y), new Point(left + 20, y), target);
-            return;
-        }
-
-        var source = new Point(GetColumnX(edge.Source!.Column) + ObjectWidth, GetY(edge.Source.Y));
+        var target = new Point(GetColumnX(edge.Target.Column), GetObjectY(edge.Target.Y));
+        var y = GetObjectY(edge.Y);
+        var source = new Point(GetColumnX(edge.Source!.Column) + _objectWidth, GetObjectY(edge.Source.Y));
         // The line passes its own free row up to the column of the target and only then turns to it.
         var nameEnd = new Point(Math.Max(source.X + NameWidth, target.X) - 34, y);
-        AddCurve(source, new Point(source.X + 34, y), nameEnd, withArrow: false);
-        AddCurve(nameEnd, nameEnd, target);
-        AddShape(_texts.Get(Shorten(edge.Name, 18), Palette.Text), new Point(source.X + 36, y - 17), null, null);
+        AddCurve(source, new Point(source.X + 34, y), nameEnd, null);
+        AddCurve(nameEnd, nameEnd, target, new Vector(1, 0));
+        AddShape(_texts.Get(ShortenPath(edge.Name, 18), Palette.Text), new Point(source.X + 36, y - 17), null, null);
+    }
 
-        void AddCurve(Point start, Point corner, Point end, bool withArrow = true)
-        {
-            var (before, after) = ((start.X + corner.X) / 2, (corner.X + end.X) / 2);
-            Point[] points =
-            [
-                start, new Point(before, start.Y), new Point(before, corner.Y), corner, new Point(after, corner.Y), new Point(after, end.Y), end
-            ];
-            Lines.Add(CreateLine(null, points, ObjectPen, ObjectPen, withArrow ? brush : null, new Vector(1, 0)));
-        }
+    /// <summary>The name of the file is more important than the folders.</summary>
+    private static string ShortenPath(string path, int length) =>
+        path.Length > length && path.Contains('/') ? "…" + path[^(length - 1)..] : Shorten(path, length);
+
+    /// <param name="direction">Null for a line without an arrow.</param>
+    private void AddCurve(Point start, Point corner, Point end, Vector? direction)
+    {
+        var (before, after) = ((start.X + corner.X) / 2, (corner.X + end.X) / 2);
+        Point[] points =
+        [
+            start, new Point(before, start.Y), new Point(before, corner.Y), corner, new Point(after, corner.Y), new Point(after, end.Y), end
+        ];
+        Lines.Add(CreateLine(null, points, ObjectPen, ObjectPen, direction is null ? null : ObjectPen.Brush, direction ?? new Vector(1, 0)));
     }
 }

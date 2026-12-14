@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.13 (Entwurf) |
+| Version | 0.14 (Entwurf) |
 | Datum | 2026-12-13 |
 | Status | Zur Abstimmung, offener Punkt siehe [Abschnitt 13](#13-offene-punkte) |
 
@@ -245,7 +245,7 @@ Die Objektansicht ergänzt den Commit-Graphen um die übrigen Teile des internen
 - **OBJ-3 (MUSS)** Kanten entsprechen den gespeicherten Verweisen. Datei- und Ordnernamen stehen an der **Kante**, weil sie im Tree und nicht im Blob gespeichert sind.
 - **OBJ-4 (MUSS)** Standardmäßig erscheinen Objekte nur für den ausgewählten Commit: zunächst sein Wurzel-Tree mit den direkten Einträgen, weitere Trees werden einzeln auf- und zugeklappt.
 - **OBJ-5 (MUSS)** Trees und Blobs stehen seitlich neben dem Commit-Graphen, bei horizontaler Richtung darunter. Commits behalten ihre Spur und Reihenfolge, nur ihre Abstände dürfen wachsen.
-- **OBJ-6 (MUSS)** Der Index ist als eigener Knoten mit Verweisen auf Blobs einblendbar. Damit wird erkennbar, dass `git add` bereits ein Blob erzeugt.
+- **OBJ-6 (MUSS)** Der Index ist als eigener Knoten mit Verweisen auf Blobs einblendbar. Damit wird erkennbar, dass `git add` bereits ein Blob erzeugt. Vorgemerkte Änderungen werden einzeln gezeigt, unveränderte Dateien zu einem Eintrag mit ihrer Anzahl zusammengefasst, der sich aufklappen lässt. Der Index steht unter den Objekten der Commits, damit er den ausgewählten Commit nicht verschiebt.
 - **OBJ-7 (MUSS)** Unerreichbare Objekte, die zu keinem Commit gehören, etwa Blobs aus überschriebenen Vormerkungen, sind in einem eigenen, beschrifteten Bereich am Rand einblendbar.
 - **OBJ-8 (MUSS)** Der Detailbereich zeigt Typ, Größe, vollständigen Hash und lesbaren Inhalt. Textinhalte werden bis 100 KB angezeigt, Binärinhalte nur mit ihrer Größe.
 - **OBJ-9 (SOLL)** Commits können angeheftet werden, damit die Objekte mehrerer Commits gleichzeitig sichtbar bleiben. Bei zwei angehefteten Commits werden gemeinsame und neue Objekte unterschiedlich hervorgehoben.
@@ -410,6 +410,4 @@ Git-Befehle werden im Terminal ausgeführt, während die Applikation geöffnet i
 
 ## 13. Offene Punkte
 
-| ID | Frage | Annahme bis zur Entscheidung |
-|---|---|---|
-| O-2 | Wie wird ein Index mit vielen Dateien in der Objektansicht dargestellt (OBJ-6)? Im Prototyp schiebt er den ausgewählten Commit weit nach unten. | Vorgemerkte Änderungen werden einzeln gezeigt, unveränderte Dateien zusammengefasst. Entscheidung vor M5. |
+Derzeit keine.

@@ -63,7 +63,7 @@ internal sealed class GraphTransition
 
     public bool IsFinished => _time.GetElapsedTime(_start) >= _duration + (_onlyFades ? TimeSpan.Zero : MarkDuration);
 
-    private static object GetKey(GraphScene.Box box) => (box.Node.Kind, box.Node.Id, box.Node.Column, box.Node.IsDangling);
+    private static object GetKey(GraphScene.Box box) => GraphScene.GetKey(box.Node);
 
     private static Dictionary<object, T> Index<T>(IEnumerable<T> elements, Func<T, object?> getKey)
     {
@@ -73,7 +73,7 @@ internal sealed class GraphTransition
         return result;
     }
 
-    /// <summary>Counts new, removed and changed commits and refs. Commits that only make room for others do not count.</summary>
+    /// <summary>Counts new, removed and changed commits, refs and objects. Elements that only make room for others do not count.</summary>
     private int CountChanges()
     {
         _changed.Clear();
@@ -87,7 +87,11 @@ internal sealed class GraphTransition
             // A branch also counts as changed if the distance to its upstream is different.
             if (!_labels.TryGetValue(label.Key!, out var old) || old.Commit != label.Commit || !ReferenceEquals(old.Text, label.Text)) _changed.Add(label.Key!);
         }
-        return _changed.Count + _nodes.Keys.Count(id => !_keys.Contains(id)) + _labels.Values.Count(label => label.Target is not null && !_keys.Contains(label.Key!));
+        foreach (var box in _to.Boxes)
+        {
+            if (!_boxes.TryGetValue(GetKey(box), out var old) || old.Node.IsDangling != box.Node.IsDangling) _changed.Add(GetKey(box));
+        }
+        return _changed.Count + _boxes.Keys.Count(key => !_keys.Contains(key)) + _nodes.Keys.Count(id => !_keys.Contains(id)) + _labels.Values.Count(label => label.Target is not null && !_keys.Contains(label.Key!));
     }
 
     /// <summary>Elements are drawn together with all others of the same opacity, because every change of the opacity is slow.</summary>
@@ -187,9 +191,12 @@ internal sealed class GraphTransition
             {
                 var source = _boxes.GetValueOrDefault(GetKey(box));
                 if (layer != (source is null ? Layer.New : Layer.Unchanged)) continue;
-                painter.DrawBox(context, source is null ? box : box with { Bounds = box.Bounds.Translate(GetOffset(source.Bounds.TopLeft - box.Bounds.TopLeft)) });
+                painter.DrawBox(context, MoveBox(box));
             }
         }
+
+        GraphScene.Box MoveBox(GraphScene.Box box) => _boxes.TryGetValue(GetKey(box), out var source)
+            ? box with { Bounds = box.Bounds.Translate(GetOffset(source.Bounds.TopLeft - box.Bounds.TopLeft)) } : box;
 
         GraphScene.Label MoveLabel(GraphScene.Label label)
         {
@@ -219,6 +226,8 @@ internal sealed class GraphTransition
                 if (_changed.Contains(node.Commit.Commit.Id)) painter.DrawMark(context, Move(node));
             foreach (var label in _to.Labels)
                 if (label.Target is not null && _changed.Contains(label.Key!)) painter.DrawMark(context, MoveLabel(label));
+            foreach (var box in _to.Boxes)
+                if (_changed.Contains(GetKey(box))) painter.DrawMark(context, MoveBox(box));
         }
     }
 

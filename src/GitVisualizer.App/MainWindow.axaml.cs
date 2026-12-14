@@ -68,7 +68,7 @@ public sealed partial class MainWindow : Window
         HeadButton.Click += (_, _) => GoToHead();
         FitButton.Click += (_, _) => Graph.FitToWindow();
         ResetButton.Click += (_, _) => Graph.ResetView();
-        foreach (var box in new[] { ObjectsBox, IndexBox, DanglingBox }) box.IsCheckedChanged += (_, _) => ApplyObjectOptions();
+        foreach (var box in new[] { ObjectsBox, IndexBox, DanglingBox, AllObjectsBox }) box.IsCheckedChanged += (_, _) => ApplyObjectOptions();
         foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, FilesBox, EventsBox, ExplanationsBox, EmailBox, TopmostBox })
             box.IsCheckedChanged += (_, _) => ApplyViewOptions();
         Files.ShowUnchangedChanged += ApplyViewOptions;
@@ -94,7 +94,8 @@ public sealed partial class MainWindow : Window
             Select(selection);
         };
         Graph.SectionClicked += id => _session?.ExpandSectionAsync(id);
-        Graph.TreeClicked += id => _session?.ToggleTreeAsync(id);
+        Graph.ObjectToggled += id => _session?.ToggleObjectAsync(id);
+        Details.PinToggled += id => _session?.TogglePinAsync(id);
         Graph.MenuRequested += ShowMenu;
         Details.LinkClicked += selection => FollowLink(selection);
         Details.TermClicked += term => ShowHelp(new TermPage(term));
@@ -198,7 +199,7 @@ public sealed partial class MainWindow : Window
         // The content has been posted before, so it is already displayed when this is executed.
         Dispatcher.UIThread.Post(() =>
         {
-            if (_session == session && _content?.SelectedCommit is { } id) Graph.BringIntoView(id);
+            if (_session == session) Graph.BringSelectionIntoView();
         });
     }
 
@@ -218,18 +219,23 @@ public sealed partial class MainWindow : Window
             AddItem("Copy ref name", Ref.GetShortName(name));
             AddItem("Copy full ref name", name);
         }
-        if (selection.GetCommit(content.State) is { } id)
+        var commit = selection.GetCommit(content.State);
+        if ((selection is ObjectItemSelection item ? item.Id : commit) is { } id)
         {
             AddItem("Copy hash", id.ToString());
             AddItem("Copy short hash", id.ToShortString());
         }
+        if (content.ObjectView.ShowObjects && commit is { } pin && content.State.Commits.ContainsKey(pin))
+            AddAction(DetailsView.GetPinText(content, pin), () => _session?.TogglePinAsync(pin));
         if (menu.Items.Count > 0) menu.ShowAt(Graph, showAtPointer: true);
 
-        void AddItem(string header, string text)
+        void AddItem(string header, string text) => AddAction(header, () => _ = CopyAsync(text));
+
+        void AddAction(string header, Action action)
         {
-            var item = new MenuItem { Header = header, FontSize = FontSize * _settings.View.Scale / 100 };
-            item.Click += (_, _) => _ = CopyAsync(text);
-            menu.Items.Add(item);
+            var menuItem = new MenuItem { Header = header, FontSize = FontSize * _settings.View.Scale / 100 };
+            menuItem.Click += (_, _) => action();
+            menu.Items.Add(menuItem);
         }
     }
 
@@ -317,8 +323,13 @@ public sealed partial class MainWindow : Window
         DetailsSplitter.IsVisible = Details.IsVisible || Help.IsVisible;
         column.Width = new GridLength(DetailsSplitter.IsVisible ? _detailsWidth : 0);
         ArrangeBottomPanels();
-        // Objects are only arranged beside a vertical history.
-        ObjectsBox.IsEnabled = IndexBox.IsEnabled = DanglingBox.IsEnabled = !view.IsHorizontal;
+        UpdateObjectOptions();
+    }
+
+    private void UpdateObjectOptions()
+    {
+        IndexBox.IsEnabled = DanglingBox.IsEnabled = ObjectsBox.IsChecked == true;
+        AllObjectsBox.IsEnabled = ObjectsBox.IsChecked == true && _content?.CanShowAllObjects == true;
     }
 
     /// <summary>
@@ -453,8 +464,12 @@ public sealed partial class MainWindow : Window
         UpdateStatus();
     }
 
-    private void ApplyObjectOptions() =>
-        _session?.SetObjectOptionsAsync(new ObjectOptions(ObjectsBox.IsChecked == true, IndexBox.IsChecked == true, DanglingBox.IsChecked == true));
+    private void ApplyObjectOptions()
+    {
+        UpdateObjectOptions();
+        _session?.SetObjectOptionsAsync(new ObjectOptions(
+            ObjectsBox.IsChecked == true, IndexBox.IsChecked == true, DanglingBox.IsChecked == true, AllObjectsBox.IsChecked == true));
+    }
 
     private void SaveSettings(AppSettings settings)
     {
@@ -517,6 +532,7 @@ public sealed partial class MainWindow : Window
     {
         _content = content;
         ArrangeBottomPanels();
+        UpdateObjectOptions();
         Graph.Show(content);
         Details.Show(content, _session);
         Files.Show(content);
@@ -568,6 +584,7 @@ public sealed partial class MainWindow : Window
         {
             case Key.F1: ToggleHelp(); break;
             case Key.F5: _session?.Refresh(); break;
+            case Key.F9: ObjectsBox.IsChecked = ObjectsBox.IsChecked != true; break;
             case Key.F11: SetPresenting(!_isPresenting); break;
             case Key.Escape when _isPresenting: SetPresenting(false); break;
             case Key.Escape when Help.Page is not null: Help.Close(); break;

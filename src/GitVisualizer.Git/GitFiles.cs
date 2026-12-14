@@ -8,7 +8,10 @@ namespace GitVisualizer.Git;
 /// <summary>Data in the repository violates the expected format.</summary>
 internal sealed class CorruptDataException(string message, Exception? inner = null) : Exception(message, inner);
 
-internal sealed class ObjectTooLargeException(long size) : Exception($"Object with {size} bytes is too large.");
+internal sealed class ObjectTooLargeException(long size) : Exception($"Object with {size} bytes is too large.")
+{
+    public long Size => size;
+}
 
 /// <summary>The only place where files of a repository are opened, always read-only and without locking.</summary>
 internal static class GitFiles

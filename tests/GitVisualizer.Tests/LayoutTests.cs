@@ -242,7 +242,7 @@ public class LayoutTests(ITestOutputHelper output)
         Assert.Equal(history.Nodes.Length, layout.CommitPositions.Length);
         for (var i = 1; i < layout.CommitPositions.Length; i++) Assert.True(layout.CommitPositions[i] >= layout.CommitPositions[i - 1] + 1);
         Assert.Equal(layout.Nodes.Length, layout.Nodes.Select(node => (node.Column, node.Y)).Distinct().Count());
-        Assert.Equal(layout.Nodes.Length, layout.Nodes.Select(node => node.Id).Distinct().Count());
+        Assert.Equal(layout.Nodes.Length, layout.Nodes.Select(node => (node.Id, node.Kind, node.Text)).Distinct().Count());
         Assert.Equal(layout.Edges.Length, layout.Edges.Select(edge => (edge.Commit, edge.Source, edge.Y)).Distinct().Count());
         foreach (var edge in layout.Edges)
         {
@@ -303,12 +303,113 @@ public class LayoutTests(ITestOutputHelper output)
         var reader = GitRepositoryReader.Open(repository.Root);
         var state = reader.ReadState();
         var history = HistoryLayout.Create(state);
-        var layout = ObjectLayout.Create(history, new ObjectSelection { Index = state.Index!.Value, Dangling = reader.FindDanglingObjects(state) }, reader.ReadTree);
+        var layout = ObjectLayout.Create(history, new ObjectSelection { Index = IndexSummary.Create(state.Index!.Value, IndexContent.Create(state, reader.ReadTree)!, isExpanded: false), Dangling = reader.FindDanglingObjects(state) }, reader.ReadTree);
         AssertValid(layout, history);
         var current = Assert.Single(layout.Edges, edge => edge.Name == "staged.txt").Target;
         var old = Assert.Single(layout.Nodes, node => node.IsDangling);
         Assert.Equal("second\n"u8.ToArray(), reader.ReadObject(current.Id!.Value)!.Value.Data);
         Assert.Equal("first\n"u8.ToArray(), reader.ReadObject(old.Id!.Value)!.Value.Data);
         Assert.DoesNotContain(layout.Edges, edge => edge.Target == old);
+        Assert.Equal("1 unchanged file", Assert.Single(layout.Nodes, node => node.Kind == ObjectNodeKind.Summary).Text);
+    }
+
+    [Fact]
+    public void IndexShowsChangesAndCountsTheRest()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        for (var i = 0; i < 40; i++) repository.Write($"src/{i:00}.txt", $"{i}\n");
+        repository.Git("add", ".");
+        repository.Git("commit", "-q", "-m", "Many");
+        var head = ObjectId.Parse(repository.Git("rev-parse", "HEAD"));
+        var reader = GitRepositoryReader.Open(repository.Root);
+
+        var summary = Read();
+        Assert.Empty(summary.Entries);
+        Assert.Equal(["40 unchanged files"], summary.Summaries);
+        Assert.Equal(40, Read(isExpanded: true).Entries.Length);
+
+        repository.Write("src/05.txt", "changed\n");
+        repository.Git("add", ".");
+        repository.Git("rm", "-q", "src/06.txt");
+        summary = Read();
+        Assert.Equal(["src/05.txt"], summary.Entries.Select(entry => entry.Name));
+        Assert.Equal(["38 unchanged files"], summary.Summaries);
+
+        // The index must not move the commits, and unchanged files are the same blobs as in the commit.
+        var state = reader.ReadState();
+        var history = HistoryLayout.Create(state);
+        var layout = ObjectLayout.Create(history, new ObjectSelection { Commits = [head], Index = Read(isExpanded: true) }, reader.ReadTree);
+        AssertValid(layout, history);
+        Assert.Equal([0], layout.CommitPositions);
+        var index = layout.Nodes.Single(node => node.Kind == ObjectNodeKind.Index);
+        Assert.True(index.Y >= 1 && index.CanToggle && index.IsExpanded);
+
+        for (var i = 0; i < 40; i++) repository.Write($"src/{i:00}.txt", $"all {i}\n");
+        repository.Git("add", ".");
+        Assert.Equal(["20 more staged files"], Read().Summaries);
+
+        repository.Git("commit", "-q", "-m", "All");
+        repository.Git("switch", "-q", "-c", "other");
+        repository.Commit("Other", "src/01.txt");
+        repository.Git("switch", "-q", "main");
+        repository.Commit("Main", "src/01.txt");
+        repository.GitMayFail("merge", "-q", "other");
+        Assert.Equal(["src/01.txt (base)", "src/01.txt (ours)", "src/01.txt (theirs)"], Read().Entries.Select(entry => entry.Name));
+
+        IndexSummary Read(bool isExpanded = false)
+        {
+            var current = reader.ReadState();
+            return IndexSummary.Create(current.Index!.Value, IndexContent.Create(current, reader.ReadTree)!, isExpanded);
+        }
+    }
+
+    [Fact]
+    public void PinnedCommitsAreComparedAndTagsLeadToTheirCommit()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        repository.Write("docs/same.txt", "same\n");
+        repository.Git("add", ".");
+        var first = ObjectId.Parse(repository.Commit("One", "src/a.txt", "old\n"));
+        var second = ObjectId.Parse(repository.Commit("Two", "src/a.txt", "new\n"));
+        var tag = ObjectId.Parse(repository.Git("tag", "-a", "v1", "-m", "Version") + repository.Git("rev-parse", "v1"));
+        repository.Commit("Three", "other.txt");
+        var reader = GitRepositoryReader.Open(repository.Root);
+        var history = HistoryLayout.Create(reader.ReadState());
+        var selection = new ObjectSelection
+        {
+            Commits = [first, second], ComparedCommits = [first, second], CollapsedTrees = [], Tags = new[] { tag }.ToLookup(_ => second)
+        };
+        var layout = ObjectLayout.Create(history, selection, reader.ReadTree);
+        AssertValid(layout, history);
+        Assert.Equal([ObjectUse.OnlyNewer, ObjectUse.OnlyOlder], layout.Edges.Where(edge => edge.Name == "a.txt").Select(edge => edge.Target.Use));
+        Assert.Equal([ObjectUse.OnlyNewer, ObjectUse.OnlyOlder], layout.Edges.Where(edge => edge.Commit is not null).Select(edge => edge.Target.Use));
+        Assert.Equal(ObjectUse.Both, layout.Edges.Single(edge => edge.Name == "same.txt").Target.Use);
+        var edge = Assert.Single(layout.Tags);
+        Assert.Equal((tag, second), (edge.Tag.Id!.Value, edge.Commit.Commit.Id));
+
+        // Below the history the commits keep their distances.
+        var below = ObjectLayout.Create(history, selection with { AreBelowHistory = true, ComparedCommits = [first] }, reader.ReadTree);
+        Assert.Equal([0, 1, 2], below.CommitPositions);
+        Assert.Equal(0, below.Nodes.Min(node => node.Y));
+        Assert.All(below.Nodes, node => Assert.Equal(ObjectUse.Unknown, node.Use));
+        Assert.Equal(below.Nodes.Length, below.Nodes.Select(node => (node.Column, node.Y)).Distinct().Count());
+
+        // A single tree can be collapsed if all others are expanded.
+        var docs = layout.Edges.First(item => item.Name == "docs").Target.Id!.Value;
+        Assert.DoesNotContain(ObjectLayout.Create(history, selection with { CollapsedTrees = [docs] }, reader.ReadTree).Edges, item => item.Name == "same.txt");
+    }
+
+    [Fact]
+    public void DanglingObjectsAreLimited()
+    {
+        var objects = Enumerable.Range(1, 80).ToImmutableDictionary(i => ObjectId.Parse(i.ToString("x40")), _ => ObjectType.Blob);
+        var layout = ObjectLayout.Create(HistoryLayout.Create(CreateEmptyState()), new ObjectSelection { Dangling = objects }, _ => null);
+        Assert.Equal((ObjectLayout.MaxDangling, 80 - ObjectLayout.MaxDangling), (layout.Nodes.Length, layout.HiddenDangling));
+    }
+
+    private static RepositoryState CreateEmptyState()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        return GitRepositoryReader.Open(repository.Root).ReadState();
     }
 }

@@ -20,9 +20,9 @@ public class SessionTests
         {
             var showIndex = i % 2 == 0;
             await Task.WhenAll(
-                session.SetObjectOptionsAsync(new ObjectOptions(ShowIndex: !showIndex)),
-                session.SetObjectOptionsAsync(new ObjectOptions(ShowIndex: showIndex)));
-            Assert.Equal(showIndex, !Volatile.Read(ref last)!.Objects.Nodes.IsEmpty);
+                session.SetObjectOptionsAsync(new ObjectOptions(ShowObjects: true, ShowIndex: !showIndex)),
+                session.SetObjectOptionsAsync(new ObjectOptions(ShowObjects: true, ShowIndex: showIndex)));
+            Assert.Equal(showIndex, Volatile.Read(ref last)!.Objects.Nodes.Any(node => node.Kind == Core.ObjectNodeKind.Index));
         }
     }
 }

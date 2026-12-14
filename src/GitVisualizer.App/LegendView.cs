@@ -77,11 +77,15 @@ internal sealed class LegendView : StackPanel
         AddLabel("missing", GraphScene.NoticeStyle, "A note about missing parts of the history.");
 
         AddCaption("Objects");
-        AddObject("+ tree 66f0", Palette.TreeFill, GraphScene.ObjectPen, 0, "A folder. The + shows that it can be expanded.");
+        AddObject("+ tree 66f0", Palette.TreeFill, GraphScene.ObjectPen, 0, "A folder. Click the + to show its entries.");
         AddObject("blob 7898ab", Palette.Background, GraphScene.ObjectPen, 12, "The content of a file.");
         AddObject("tag 12ab34", Palette.TagFill, GraphScene.ObjectPen, 6, "An annotated tag.");
         AddObject("commit 9bc0", Palette.OtherFill, GraphScene.ObjectPen, 4, "A commit of a submodule.");
-        AddObject("Index", Palette.IndexFill, GraphScene.ObjectPen, 0, "The index.");
+        AddObject("Index", Palette.IndexFill, GraphScene.ObjectPen, 0, "The index. Staged files are displayed one by one, all others are only counted.");
+        AddLabel("pinned", GraphScene.PinStyle, "The objects of this commit stay visible.");
+        AddObject("blob both", Palette.Background, GraphScene.ObjectPen, 12, "If two commits are pinned: used by both.");
+        AddObject("blob new", Palette.BranchFill, GraphScene.NewObjectPen, 12, "Only used by the newer one.");
+        AddObject("blob old", Palette.NoticeFill, GraphScene.OldObjectPen, 12, "Only used by the older one.");
         AddObject("blob 0858cd", Palette.Background, GraphScene.DashedPen, 12, "With a dashed border: an unreachable object.");
     }
 
