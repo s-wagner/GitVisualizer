@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using GitVisualizer.Core;
 using GitVisualizer.Git;
@@ -16,6 +17,8 @@ namespace GitVisualizer.App;
 /// <summary>Connects graph view and details with the opened repository.</summary>
 public sealed partial class MainWindow : Window
 {
+    private const double PresentationMagnification = 1.6;
+
     private readonly SettingsStore? _store;
     private AppSettings _settings;
     private RepositorySession? _session;
@@ -26,8 +29,10 @@ public sealed partial class MainWindow : Window
     private bool _settingsFailed;
     private bool _isUpdatingOptions;
     private int _openCount;
-    private double _detailsWidth = 340;
-    private readonly Dictionary<Control, GridLength> _panelHeights = [];
+    private string? _exportError;
+    private bool _isPresenting;
+    private double _detailsWidth;
+    private readonly Dictionary<Control, double> _panelShares;
 
     public MainWindow() : this(null)
     {
@@ -39,7 +44,17 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         _store = store;
         _settings = store?.Load() ?? new AppSettings();
+        var layout = _settings.Window;
+        (Width, Height, _detailsWidth) = (layout.Width, layout.Height, layout.DetailsWidth);
+        ContentGrid.ColumnDefinitions[2].Width = new GridLength(_detailsWidth);
+        if (layout.IsMaximized) WindowState = WindowState.Maximized;
+        _panelShares = new Dictionary<Control, double> { [Files] = layout.FilesShare, [Events] = layout.EventsShare };
+        Files.IsVisible = Events.IsVisible = Details.IsVisible = false;
         AnimationBox.ItemsSource = Enum.GetValues<AnimationSpeed>();
+        ThemeBox.ItemsSource = Enum.GetValues<ColorTheme>();
+        ScaleBox.ItemsSource = ViewOptions.Scales.Select(scale => $"{scale} %").ToList();
+        ActualThemeVariantChanged += (_, _) => ApplyTheme();
+        ApplyTheme();
         ShowOptions();
 
         OpenButton.Click += async (_, _) => await ChooseFolderAsync();
@@ -54,23 +69,49 @@ public sealed partial class MainWindow : Window
         FitButton.Click += (_, _) => Graph.FitToWindow();
         ResetButton.Click += (_, _) => Graph.ResetView();
         foreach (var box in new[] { ObjectsBox, IndexBox, DanglingBox }) box.IsCheckedChanged += (_, _) => ApplyObjectOptions();
-        foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, FilesBox, EventsBox, EmailBox })
+        foreach (var box in new[] { HorizontalBox, CollapseBox, UnreachableBox, BranchesBox, RemotesBox, TagsBox, OtherRefsBox, DetailsBox, FilesBox, EventsBox, ExplanationsBox, EmailBox, TopmostBox })
             box.IsCheckedChanged += (_, _) => ApplyViewOptions();
         Files.ShowUnchangedChanged += ApplyViewOptions;
-        AnimationBox.SelectionChanged += (_, _) => ApplyViewOptions();
-        ViewButton.Flyout!.Opened += (_, _) => AnimationNote.IsVisible = Graph.PrefersReducedMotion();
+        foreach (var box in new[] { AnimationBox, ThemeBox, ScaleBox }) box.SelectionChanged += (_, _) => ApplyViewOptions();
+        ViewButton.Flyout!.Opened += (_, _) =>
+        {
+            AnimationNote.IsVisible = Graph.PrefersReducedMotion();
+            ViewScroll.MaxHeight = Math.Max(200, Bounds.Height - 90);
+        };
+        ExportButton.Click += async (_, _) => await ExportAsync();
+        PresentButton.Click += (_, _) => SetPresenting(true);
+        EndPresentationButton.Click += (_, _) => SetPresenting(false);
+        HelpButton.Click += (_, _) => ToggleHelp();
+        Start.OpenRequested += async () => await ChooseFolderAsync();
+        Start.CopyRequested += text => _ = CopyAsync(text);
+        ContentGrid.SizeChanged += (_, e) => ContentGrid.ColumnDefinitions[2].MaxWidth = e.NewSize.Width / 2;
+        Opened += (_, _) => FitToScreen();
+        Closing += (_, _) => SaveLayout();
 
-        Graph.Selected += Select;
+        Graph.Selected += selection =>
+        {
+            Help.Close();
+            Select(selection);
+        };
         Graph.SectionClicked += id => _session?.ExpandSectionAsync(id);
         Graph.TreeClicked += id => _session?.ToggleTreeAsync(id);
         Graph.MenuRequested += ShowMenu;
         Details.LinkClicked += selection => FollowLink(selection);
-        Events.SelectedEventChanged += Graph.Highlight;
+        Details.TermClicked += term => ShowHelp(new TermPage(term));
+        Files.HelpRequested += ShowHelp;
+        Help.LinkClicked += selection => FollowLink(selection);
+        Help.Closed += () =>
+        {
+            // Otherwise the first click on the same event would only remove the selection.
+            Events.SelectedEvent = null;
+            UpdateLayoutOptions();
+        };
+        Events.SelectedEventChanged += ShowEvent;
         Details.CopyRequested += text => _ = CopyAsync(text);
         CopyNoticeButton.Click += (_, _) => _ = CopyAsync(NoticeText.Text ?? "");
         DismissButton.Click += (_, _) =>
         {
-            _openError = _settingsError = _sessionError = null;
+            _openError = _settingsError = _sessionError = _exportError = null;
             UpdateStatus();
         };
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = GetDroppedPath(e) is null ? DragDropEffects.None : DragDropEffects.Link);
@@ -116,7 +157,7 @@ public sealed partial class MainWindow : Window
 
         var previous = CloseSessionAsync();
         _session = session;
-        _openError = _sessionError = null;
+        _openError = _sessionError = _exportError = null;
         PathBox.Text = session.RootDirectory;
         ToolTip.SetTip(PathBox, session.RootDirectory);
         Title = $"{Path.GetFileName(session.RootDirectory)} - GitVisualizer";
@@ -125,6 +166,9 @@ public sealed partial class MainWindow : Window
         Details.Show(null, null);
         Files.Show(null);
         Events.Show([]);
+        if (Help.Page is EventPage) Help.Close();
+        ShowLastEvent([]);
+        UpdateLayoutOptions();
         UpdateStatus();
         SaveSettings(_settings.WithRecent(session.RootDirectory));
         // Results of a repository that was closed in the meantime are ignored.
@@ -149,6 +193,7 @@ public sealed partial class MainWindow : Window
     private async void FollowLink(Selection selection)
     {
         if (_session is not { } session) return;
+        Help.Close();
         await session.SelectAsync(selection);
         // The content has been posted before, so it is already displayed when this is executed.
         Dispatcher.UIThread.Post(() =>
@@ -182,7 +227,7 @@ public sealed partial class MainWindow : Window
 
         void AddItem(string header, string text)
         {
-            var item = new MenuItem { Header = header };
+            var item = new MenuItem { Header = header, FontSize = FontSize * _settings.View.Scale / 100 };
             item.Click += (_, _) => _ = CopyAsync(text);
             menu.Items.Add(item);
         }
@@ -209,6 +254,10 @@ public sealed partial class MainWindow : Window
         Files.ShowUnchanged = view.ShowUnchanged;
         EventsBox.IsChecked = view.ShowEvents;
         AnimationBox.SelectedItem = view.Animation;
+        ThemeBox.SelectedItem = view.Theme;
+        ScaleBox.SelectedIndex = ViewOptions.Scales.IndexOf(view.Scale);
+        ExplanationsBox.IsChecked = view.ShowExplanations;
+        TopmostBox.IsChecked = view.IsTopmost;
         EmailBox.IsChecked = view.ShowEmail;
         _isUpdatingOptions = false;
         UpdateLayoutOptions();
@@ -229,9 +278,14 @@ public sealed partial class MainWindow : Window
             ShowUnchanged = Files.ShowUnchanged,
             ShowEvents = EventsBox.IsChecked == true,
             Animation = AnimationBox.SelectedItem is AnimationSpeed speed ? speed : _settings.View.Animation,
+            Theme = ThemeBox.SelectedItem is ColorTheme theme ? theme : _settings.View.Theme,
+            Scale = ScaleBox.SelectedIndex >= 0 ? ViewOptions.Scales[ScaleBox.SelectedIndex] : _settings.View.Scale,
+            ShowExplanations = ExplanationsBox.IsChecked == true,
+            IsTopmost = TopmostBox.IsChecked == true,
             ShowEmail = EmailBox.IsChecked == true
         };
         SaveSettings(_settings with { View = view });
+        if (Help.Page is EventPage && !CanExplainEvents) Help.Close();
         UpdateLayoutOptions();
         _session?.SetViewOptionsAsync(view);
     }
@@ -239,10 +293,29 @@ public sealed partial class MainWindow : Window
     private void UpdateLayoutOptions()
     {
         var view = _settings.View;
+        Topmost = view.IsTopmost;
+        if (Application.Current is { } application)
+        {
+            application.RequestedThemeVariant = view.Theme switch
+            {
+                ColorTheme.Light => ThemeVariant.Light,
+                ColorTheme.Dark => ThemeVariant.Dark,
+                _ => ThemeVariant.Default
+            };
+        }
+        var scale = view.Scale / 100.0;
+        foreach (var host in new[] { ScaleHost, ViewHost, RecentHost }) host.LayoutTransform = scale == 1 ? null : new ScaleTransform(scale, scale);
+        Resources["ToolTipContentThemeFontSize"] = 12 * scale;
+
+        Start.IsVisible = _session is null;
+        Toolbar.IsVisible = StatusBar.IsVisible = !_isPresenting;
+        PresentationBar.IsVisible = _isPresenting;
         var column = ContentGrid.ColumnDefinitions[2];
-        if (column.ActualWidth > 0) _detailsWidth = column.ActualWidth;
-        Details.IsVisible = DetailsSplitter.IsVisible = view.ShowDetails;
-        column.Width = new GridLength(view.ShowDetails ? _detailsWidth : 0);
+        if (column.Width.Value > 0) _detailsWidth = column.Width.Value;
+        Details.IsVisible = view.ShowDetails && _session is not null && Help.Page is null && !_isPresenting;
+        Help.IsVisible = Help.Page is not null && !_isPresenting;
+        DetailsSplitter.IsVisible = Details.IsVisible || Help.IsVisible;
+        column.Width = new GridLength(DetailsSplitter.IsVisible ? _detailsWidth : 0);
         ArrangeBottomPanels();
         // Objects are only arranged beside a vertical history.
         ObjectsBox.IsEnabled = IndexBox.IsEnabled = DanglingBox.IsEnabled = !view.IsHorizontal;
@@ -255,10 +328,12 @@ public sealed partial class MainWindow : Window
     private void ArrangeBottomPanels()
     {
         // A bare repository has no index.
-        var showFiles = _settings.View.ShowIndex && _content is not { Files: null };
-        (Control Panel, GridSplitter Splitter, bool IsVisible)[] panels = [(Files, FilesSplitter, showFiles), (Events, EventsSplitter, _settings.View.ShowEvents)];
+        var canShow = _session is not null && !_isPresenting;
+        var showFiles = canShow && _settings.View.ShowIndex && _content is not { Files: null };
+        (Control Panel, GridSplitter Splitter, bool IsVisible)[] panels = [(Files, FilesSplitter, showFiles), (Events, EventsSplitter, canShow && _settings.View.ShowEvents)];
         var rows = ContentGrid.RowDefinitions;
-        foreach (var (panel, _, _) in panels.Where(item => item.Panel.IsVisible)) _panelHeights[panel] = rows[Grid.GetRow(panel)].Height;
+        ReadPanelShares();
+        var total = rows[0].Height.Value;
         var next = 1;
         foreach (var (panel, splitter, isVisible) in panels)
         {
@@ -266,10 +341,116 @@ public sealed partial class MainWindow : Window
             if (!isVisible) continue;
             Grid.SetRow(splitter, next);
             Grid.SetRow(panel, next + 1);
-            rows[next + 1].Height = _panelHeights[panel];
+            rows[next + 1].Height = new GridLength(_panelShares[panel] * total, GridUnitType.Star);
             next += 2;
         }
         for (; next < rows.Count; next += 2) rows[next + 1].Height = new GridLength(0);
+    }
+
+    /// <summary>The user changes the heights with the splitters.</summary>
+    private void ReadPanelShares()
+    {
+        var rows = ContentGrid.RowDefinitions;
+        // The graph can be reduced to nothing, but then there is no proportion that could be restored.
+        if (rows[0].Height.Value < 1) return;
+        foreach (var panel in _panelShares.Keys.Where(panel => panel.IsVisible).ToList())
+            _panelShares[panel] = rows[Grid.GetRow(panel)].Height.Value / rows[0].Height.Value;
+    }
+
+    private void ApplyTheme()
+    {
+        Palette.SetTheme(ActualThemeVariant == ThemeVariant.Dark);
+        Graph.InvalidateVisual();
+    }
+
+    /// <summary>The saved size can be larger than the screen that is used now.</summary>
+    private void FitToScreen()
+    {
+        if (WindowState != WindowState.Normal || Screens.ScreenFromWindow(this) is not { } screen) return;
+        Width = Math.Min(Width, screen.WorkingArea.Width / screen.Scaling);
+        Height = Math.Min(Height, screen.WorkingArea.Height / screen.Scaling);
+    }
+
+    private void SaveLayout()
+    {
+        ReadPanelShares();
+        var column = ContentGrid.ColumnDefinitions[2];
+        var layout = _settings.Window with
+        {
+            IsMaximized = WindowState is WindowState.Maximized or WindowState.FullScreen,
+            DetailsWidth = column.Width.Value > 0 ? column.Width.Value : _detailsWidth,
+            FilesShare = _panelShares[Files],
+            EventsShare = _panelShares[Events]
+        };
+        if (WindowState == WindowState.Normal) layout = layout with { Width = ClientSize.Width, Height = ClientSize.Height };
+        SaveSettings(_settings with { Window = layout });
+    }
+
+    /// <summary>Shows only the graph and the last event, both larger.</summary>
+    private void SetPresenting(bool isPresenting)
+    {
+        if (isPresenting == _isPresenting) return;
+        _isPresenting = isPresenting;
+        Graph.SetMagnification(isPresenting ? PresentationMagnification : 1);
+        UpdateLayoutOptions();
+        Graph.Focus();
+    }
+
+    private void ShowLastEvent(ImmutableArray<RepositoryEvent> events) =>
+        LastEventText.Text = events.IsEmpty ? "Run a Git command in this repository and its effect appears here." : DetailsView.Clean(events[0].Text);
+
+    private void ToggleHelp()
+    {
+        if (Help.Page is not (null or EventPage) && !_isPresenting) Help.Close();
+        else ShowHelp(new OverviewPage());
+    }
+
+    private void ShowHelp(HelpPage page)
+    {
+        SetPresenting(false);
+        Help.Show(page);
+        UpdateLayoutOptions();
+    }
+
+    private bool CanExplainEvents => _settings.View is { ShowExplanations: true, ShowDetails: true };
+
+    private void ShowEvent(RepositoryEvent? item)
+    {
+        Graph.Highlight(item);
+        if (item is not null && _content is { } content && CanExplainEvents)
+        {
+            Help.ShowEvent(item, content.State);
+            UpdateLayoutOptions();
+        }
+        else if (Help.Page is EventPage)
+        {
+            Help.Close();
+        }
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_session is not { } session || _content is null) return;
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export the visible part of the graph",
+            SuggestedFileName = Path.GetFileName(session.RootDirectory),
+            DefaultExtension = "png",
+            FileTypeChoices =
+            [
+                new FilePickerFileType("PNG picture") { Patterns = ["*.png"], MimeTypes = ["image/png"], AppleUniformTypeIdentifiers = ["public.png"] },
+                new FilePickerFileType("SVG picture") { Patterns = ["*.svg"], MimeTypes = ["image/svg+xml"], AppleUniformTypeIdentifiers = ["public.svg-image"] }
+            ]
+        });
+        if (file is not null) await ExportAsync(file.TryGetLocalPath());
+    }
+
+    /// <param name="path">Null if the user has chosen a location that is not a normal file.</param>
+    internal async Task ExportAsync(string? path)
+    {
+        if (_session is not { } session) return;
+        _exportError = path is null ? "The picture can only be saved in a local folder." : await GraphExport.SaveAsync(Graph, path, session.Directories);
+        UpdateStatus();
     }
 
     private void ApplyObjectOptions() =>
@@ -340,12 +521,13 @@ public sealed partial class MainWindow : Window
         Details.Show(content, _session);
         Files.Show(content);
         Events.Show(content.Events);
+        ShowLastEvent(content.Events);
         UpdateStatus();
     }
 
     private void UpdateStatus()
     {
-        var notices = new[] { _openError, _sessionError, _settingsError }.OfType<string>().ToList();
+        var notices = new[] { _openError, _sessionError, _settingsError, _exportError }.OfType<string>().ToList();
         NoticeText.Text = string.Join("\n", notices);
         NoticeBar.IsVisible = notices.Count > 0;
 
@@ -384,7 +566,12 @@ public sealed partial class MainWindow : Window
         if (e.Handled) return;
         switch (e.Key)
         {
+            case Key.F1: ToggleHelp(); break;
             case Key.F5: _session?.Refresh(); break;
+            case Key.F11: SetPresenting(!_isPresenting); break;
+            case Key.Escape when _isPresenting: SetPresenting(false); break;
+            case Key.Escape when Help.Page is not null: Help.Close(); break;
+            case Key.Escape: Select(null); break;
             case Key.O when e.KeyModifiers is KeyModifiers.Control or KeyModifiers.Meta: _ = ChooseFolderAsync(); break;
             case Key.Home: GoToHead(); break;
             default: return;

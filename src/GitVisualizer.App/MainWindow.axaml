@@ -4,17 +4,21 @@
         x:Class="GitVisualizer.App.MainWindow"
         Title="GitVisualizer"
         Width="1200" Height="760" MinWidth="480" MinHeight="320"
+        Background="{x:Static local:Palette.Background}"
         DragDrop.AllowDrop="True">
+  <LayoutTransformControl Name="ScaleHost">
   <DockPanel>
-    <WrapPanel DockPanel.Dock="Top" Margin="8,8,8,2">
+    <WrapPanel Name="Toolbar" DockPanel.Dock="Top" Margin="8,8,8,2">
       <Button Name="OpenButton" Content="Open..." ToolTip.Tip="Choose the folder of a repository (Ctrl+O)" Margin="0,0,8,6" />
       <TextBox Name="PathBox" PlaceholderText="Path of a Git repository" Width="320" MinHeight="0" Height="31" Padding="8,0" VerticalContentAlignment="Center" Margin="0,0,0,6" />
       <Button Name="RecentButton" Content="▾" ToolTip.Tip="Recently opened repositories" AutomationProperties.Name="Recently opened repositories" Margin="2,0,16,6">
         <Button.Flyout>
           <Flyout Placement="BottomEdgeAlignedRight">
-            <ScrollViewer MaxHeight="420" HorizontalScrollBarVisibility="Disabled">
-              <StackPanel Name="RecentPanel" Width="400" />
-            </ScrollViewer>
+            <LayoutTransformControl Name="RecentHost">
+              <ScrollViewer MaxHeight="420" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Name="RecentPanel" Width="400" />
+              </ScrollViewer>
+            </LayoutTransformControl>
           </Flyout>
         </Button.Flyout>
       </Button>
@@ -24,7 +28,9 @@
       <Button Name="ViewButton" Content="View ▾" Margin="0,0,16,6">
         <Button.Flyout>
           <Flyout Placement="BottomEdgeAlignedLeft">
-            <StackPanel>
+            <ScrollViewer Name="ViewScroll" HorizontalScrollBarVisibility="Disabled">
+            <LayoutTransformControl Name="ViewHost">
+            <StackPanel Margin="0,0,14,0">
               <CheckBox Name="HorizontalBox" Content="Horizontal, newest commit on the right" />
               <CheckBox Name="CollapseBox" Content="Collapse long linear sections" />
               <CheckBox Name="UnreachableBox" Content="Unreachable commits" />
@@ -37,40 +43,60 @@
               <CheckBox Name="DetailsBox" Content="Details" />
               <CheckBox Name="FilesBox" Content="Index and last commit" />
               <CheckBox Name="EventsBox" Content="Events" />
+              <CheckBox Name="ExplanationsBox" Content="Explanations" />
               <CheckBox Name="EmailBox" Content="E-mail addresses" />
               <Separator Margin="0,6" />
               <CheckBox Name="IndexBox" Content="Index as object" />
               <CheckBox Name="DanglingBox" Content="Unreachable objects" />
               <Separator Margin="0,6" />
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <TextBlock Text="Animation" VerticalAlignment="Center" />
-                <ComboBox Name="AnimationBox" AutomationProperties.Name="Speed of the animation" />
-              </StackPanel>
+              <Grid ColumnDefinitions="90,130" RowDefinitions="Auto,Auto,Auto" RowSpacing="4">
+                <TextBlock Text="Size" VerticalAlignment="Center" />
+                <ComboBox Name="ScaleBox" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Size of the user interface" />
+                <TextBlock Grid.Row="1" Text="Colors" VerticalAlignment="Center" />
+                <ComboBox Name="ThemeBox" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Colors" />
+                <TextBlock Grid.Row="2" Text="Animation" VerticalAlignment="Center" />
+                <ComboBox Name="AnimationBox" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Speed of the animation" />
+              </Grid>
               <TextBlock Name="AnimationNote" Text="Animations are switched off in the settings of the operating system." FontSize="12" MaxWidth="260" TextWrapping="Wrap" Margin="0,4,0,0" />
+              <CheckBox Name="TopmostBox" Content="Keep the window in front" />
             </StackPanel>
+            </LayoutTransformControl>
+            </ScrollViewer>
           </Flyout>
         </Button.Flyout>
       </Button>
-      <CheckBox Name="ObjectsBox" Content="Objects" Margin="0,0,0,6" />
+      <CheckBox Name="ObjectsBox" Content="Objects" Margin="0,0,16,6" />
+      <Button Name="ExportButton" Content="Export..." ToolTip.Tip="Save the visible part of the graph as a picture" Margin="0,0,4,6" />
+      <Button Name="PresentButton" Content="Present" ToolTip.Tip="Show only the graph and the last event, larger (F11)" Margin="0,0,4,6" />
+      <Button Name="HelpButton" Content="?" ToolTip.Tip="Legend, glossary and keys (F1)" AutomationProperties.Name="Help" Margin="0,0,0,6" />
     </WrapPanel>
-    <Border Name="NoticeBar" DockPanel.Dock="Top" Padding="12,6" Background="#FFF1E5" BorderBrush="#BC4C00" BorderThickness="0,1" IsVisible="False">
+    <Border Name="NoticeBar" DockPanel.Dock="Top" Padding="12,6" Background="{x:Static local:Palette.NoticeFill}" BorderBrush="{x:Static local:Palette.NoticeBorder}" BorderThickness="0,1" IsVisible="False">
       <DockPanel>
         <Button Name="DismissButton" DockPanel.Dock="Right" Content="Dismiss" FontSize="12" Padding="8,2" Margin="6,0,0,0" VerticalAlignment="Top" />
         <Button Name="CopyNoticeButton" DockPanel.Dock="Right" Content="Copy" FontSize="12" Padding="8,2" VerticalAlignment="Top" />
-        <SelectableTextBlock Name="NoticeText" TextWrapping="Wrap" Foreground="#1F2328" VerticalAlignment="Center" />
+        <SelectableTextBlock Name="NoticeText" TextWrapping="Wrap" Foreground="{x:Static local:Palette.Text}" VerticalAlignment="Center" />
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Bottom" Padding="12,4" Background="#F6F8FA" BorderBrush="#D0D7DE" BorderThickness="0,1,0,0">
+    <Border Name="StatusBar" DockPanel.Dock="Bottom" Padding="12,4" Background="{x:Static local:Palette.Panel}" BorderBrush="{x:Static local:Palette.Border}" BorderThickness="0,1,0,0">
       <TextBlock Name="StatusText" Text="Open an existing Git repository." TextWrapping="Wrap" />
+    </Border>
+    <Border Name="PresentationBar" DockPanel.Dock="Bottom" Padding="14,8" Background="{x:Static local:Palette.Panel}" BorderBrush="{x:Static local:Palette.Border}" BorderThickness="0,1,0,0" IsVisible="False">
+      <DockPanel>
+        <Button Name="EndPresentationButton" DockPanel.Dock="Right" Content="✕" ToolTip.Tip="End the presentation mode (F11)" AutomationProperties.Name="End the presentation mode" Margin="8,0,0,0" VerticalAlignment="Center" />
+        <TextBlock Name="LastEventText" FontSize="20" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+      </DockPanel>
     </Border>
     <Grid Name="ContentGrid" ColumnDefinitions="*,Auto,340" RowDefinitions="440*,Auto,150*,Auto,110*">
       <local:GraphView x:Name="Graph" />
-      <GridSplitter Name="DetailsSplitter" Grid.Column="1" Width="5" Background="#D0D7DE" ResizeDirection="Columns" />
+      <local:StartView x:Name="Start" />
+      <GridSplitter Name="DetailsSplitter" Grid.Column="1" Width="5" Background="{x:Static local:Palette.Border}" ResizeDirection="Columns" />
       <local:DetailsView x:Name="Details" Grid.Column="2" />
-      <GridSplitter Name="FilesSplitter" Grid.Row="1" Grid.ColumnSpan="3" Height="5" Background="#D0D7DE" ResizeDirection="Rows" />
+      <local:HelpView x:Name="Help" Grid.Column="2" />
+      <GridSplitter Name="FilesSplitter" Grid.Row="1" Grid.ColumnSpan="3" Height="5" Background="{x:Static local:Palette.Border}" ResizeDirection="Rows" />
       <local:IndexView x:Name="Files" Grid.Row="2" Grid.ColumnSpan="3" />
-      <GridSplitter Name="EventsSplitter" Grid.Row="3" Grid.ColumnSpan="3" Height="5" Background="#D0D7DE" ResizeDirection="Rows" />
+      <GridSplitter Name="EventsSplitter" Grid.Row="3" Grid.ColumnSpan="3" Height="5" Background="{x:Static local:Palette.Border}" ResizeDirection="Rows" />
       <local:EventsView x:Name="Events" Grid.Row="4" Grid.ColumnSpan="3" />
     </Grid>
   </DockPanel>
+  </LayoutTransformControl>
 </Window>

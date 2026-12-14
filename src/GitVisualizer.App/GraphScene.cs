@@ -54,31 +54,26 @@ internal sealed class GraphScene
     private const double ObjectHeight = 24;
     private const double NameWidth = 170;
 
-    public static readonly IBrush TextBrush = Brush("#1F2328");
-    private static readonly IBrush PaleTextBrush = Brush("#656D76");
-    private static readonly IBrush UnreachableBrush = Brush("#AFB8C1");
-    private static readonly IBrush AncestorBrush = Brush("#B6D4FE");
-    private static readonly IPen SelectionPen = new Pen(Brush("#0550AE"), 2.5);
-    private static readonly IPen UnreachableSelectionPen = new Pen(Brush("#0550AE"), 2.5, DashStyle.Dash);
-    private static readonly IPen NodePen = new Pen(Brushes.White, 1.5);
-    private static readonly IPen ObjectPen = new Pen(Brush("#57606A"), 1.2);
-    private static readonly IPen DashedPen = new Pen(Brush("#656D76"), 1.2, DashStyle.Dash);
+    /// <summary>The dots of <see cref="DashStyle.Dot"/> have no length, so they are invisible without round ends.</summary>
+    internal static readonly IDashStyle DottedStyle = new DashStyle([1, 1.5], 0);
 
-    /// <summary>Okabe-Ito palette, which can be distinguished with common color vision deficiencies.</summary>
-    private static readonly IBrush[] LaneBrushes =
-        [Brush("#0072B2"), Brush("#D55E00"), Brush("#009E73"), Brush("#CC79A7"), Brush("#B8860B"), Brush("#3A9BD1"), Brush("#555555")];
+    internal static readonly IPen SelectionPen = new Pen(Palette.Accent, 2.5);
+    internal static readonly IPen UnreachableSelectionPen = new Pen(Palette.Accent, 2.5, DashStyle.Dash);
+    internal static readonly IPen NodePen = new Pen(Palette.Background, 1.5);
+    internal static readonly IPen ObjectPen = new Pen(Palette.PaleText, 1.2);
+    internal static readonly IPen DashedPen = new Pen(Palette.PaleText, 1.2, DashStyle.Dash);
 
     // The kinds differ in shape and border, not only in color.
-    private static readonly LabelStyle HeadStyle = new(Brushes.White, TextBrush, null, 9);
-    private static readonly LabelStyle OtherHeadStyle = new(TextBrush, Brushes.White, new Pen(TextBrush, 1.2, DashStyle.Dash), 9);
-    private static readonly LabelStyle BranchStyle = new(TextBrush, Brush("#D4EDDA"), new Pen(Brush("#1A7F37"), 1.5), 3);
-    private static readonly LabelStyle UnbornStyle = new(TextBrush, Brushes.White, new Pen(Brush("#1A7F37"), 1.5, DashStyle.Dash), 3);
-    private static readonly LabelStyle RemoteStyle = new(TextBrush, Brushes.White, new Pen(Brush("#0550AE"), 1.5, DashStyle.Dash), 3);
-    private static readonly LabelStyle TagStyle = new(TextBrush, Brush("#FFF3C4"), new Pen(Brush("#7D4E00"), 1), 9);
-    private static readonly LabelStyle AnnotatedTagStyle = new(TextBrush, Brush("#FFF3C4"), new Pen(Brush("#7D4E00"), 2.2), 9);
-    private static readonly LabelStyle OtherRefStyle = new(TextBrush, Brush("#EAEEF2"), new Pen(Brush("#57606A"), 1), 0);
-    private static readonly LabelStyle StashStyle = new(TextBrush, Brush("#EADCF8"), new Pen(Brush("#6639BA"), 1), 0);
-    private static readonly LabelStyle NoticeStyle = new(Brush("#7A2E00"), Brush("#FFF1E5"), new Pen(Brush("#BC4C00"), 1, DashStyle.Dot), 0);
+    internal static readonly LabelStyle HeadStyle = new(Palette.Background, Palette.Text, null, 9);
+    internal static readonly LabelStyle OtherHeadStyle = new(Palette.Text, Palette.Background, new Pen(Palette.Text, 1.2, DashStyle.Dash), 9);
+    internal static readonly LabelStyle BranchStyle = new(Palette.Text, Palette.BranchFill, new Pen(Palette.BranchBorder, 1.5), 3);
+    internal static readonly LabelStyle UnbornStyle = new(Palette.Text, Palette.Background, new Pen(Palette.BranchBorder, 1.5, DashStyle.Dash), 3);
+    internal static readonly LabelStyle RemoteStyle = new(Palette.Text, Palette.Background, new Pen(Palette.Accent, 1.5, DashStyle.Dash), 3);
+    internal static readonly LabelStyle TagStyle = new(Palette.Text, Palette.TagFill, new Pen(Palette.TagBorder, 1), 9);
+    internal static readonly LabelStyle AnnotatedTagStyle = new(Palette.Text, Palette.TagFill, new Pen(Palette.TagBorder, 2.2), 9);
+    internal static readonly LabelStyle OtherRefStyle = new(Palette.Text, Palette.OtherFill, new Pen(Palette.PaleText, 1), 0);
+    internal static readonly LabelStyle StashStyle = new(Palette.Text, Palette.StashFill, new Pen(Palette.StashBorder, 1), 0);
+    internal static readonly LabelStyle NoticeStyle = new(Palette.NoticeText, Palette.NoticeFill, new Pen(Palette.NoticeBorder, 1, DottedStyle), 0);
 
     // Elements with the same key in two scenes represent the same thing, so one can be moved to the position of the other.
 
@@ -143,8 +138,6 @@ internal sealed class GraphScene
     public List<Node> Nodes { get; } = [];
     public List<Box> Boxes { get; } = [];
     public Size Extent { get; }
-
-    private static SolidColorBrush Brush(string color) => new(Color.Parse(color));
 
     private double TotalWidth => Math.Max(1, _content.History.Nodes.Length) * ColumnWidth;
     private double TextLeft => LeftMargin + _content.History.LaneCount * LaneWidth + 4;
@@ -233,18 +226,18 @@ internal sealed class GraphScene
     {
         const double y = 22;
         var x = AddLabel("HEAD", HeadStyle, LeftMargin + 5, y, new HeadSelection(null)) + 10;
-        x = AddText("→", TextBrush, x, y) + 10;
+        x = AddText("→", Palette.Text, x, y) + 10;
         x = AddLabel(Ref.GetShortName(name), UnbornStyle, x, y, new HeadSelection(null)) + 12;
-        AddText(_content.State.Commits.IsEmpty ? "No commits yet. The first commit creates this branch." : "This branch has no commits yet.", PaleTextBrush, x, y);
+        AddText(_content.State.Commits.IsEmpty ? "No commits yet. The first commit creates this branch." : "This branch has no commits yet.", Palette.PaleText, x, y);
     }
 
     private void AddCommit(CommitNode node, List<RefLabel> refs)
     {
         (_owner, _ownerTextCount) = (node.Commit.Id, 0);
         var center = FindCommit(node.Commit.Id)!.Value;
-        var brush = node.IsUnreachable ? UnreachableBrush : LaneBrushes[node.Lane % LaneBrushes.Length];
+        var brush = node.IsUnreachable ? Palette.Unreachable : Palette.Lanes[node.Lane % Palette.Lanes.Length];
         var isSelected = _content.SelectedCommit is { } selected && _content.History.ById.GetValueOrDefault(selected) == node;
-        Nodes.Add(new Node(center, node, node.IsUnreachable ? Brushes.White : brush,
+        Nodes.Add(new Node(center, node, node.IsUnreachable ? Palette.Background : brush,
             (isSelected, node.IsUnreachable) switch
             {
                 (true, false) => SelectionPen,
@@ -252,9 +245,9 @@ internal sealed class GraphScene
                 (false, true) => DashedPen,
                 _ => NodePen
             },
-            _content.Ancestors.Contains(node.Commit.Id) ? AncestorBrush : null));
+            _content.Ancestors.Contains(node.Commit.Id) ? Palette.Ancestor : null));
 
-        var textBrush = node.IsUnreachable ? PaleTextBrush : TextBrush;
+        var textBrush = node.IsUnreachable ? Palette.PaleText : Palette.Text;
         if (_isHorizontal) AddHorizontalTexts(node, center, textBrush, refs);
         else AddVerticalTexts(node, center.Y, textBrush, refs);
     }
@@ -274,16 +267,16 @@ internal sealed class GraphScene
         double x;
         if (node.Kind == CommitNodeKind.Section)
         {
-            x = AddText($"{node.Section.Length} commits, click to show them", PaleTextBrush, TextLeft, y);
+            x = AddText($"{node.Section.Length} commits, click to show them", Palette.PaleText, TextLeft, y);
         }
         else
         {
-            x = AddText(node.Commit.Id.ToShortString(), PaleTextBrush, TextLeft, y, isHash: true) + 10;
+            x = AddText(node.Commit.Id.ToShortString(), Palette.PaleText, TextLeft, y, isHash: true) + 10;
             x = AddText(GetSubject(node.Commit), textBrush, x, y) + 8;
             for (var i = 0; i < refs.Count; i++)
             {
                 // One arrow is sufficient for all refs of the commit. Another one would look as if a ref pointed to its neighbor.
-                x = i == 0 || refs[i].PointsToBranch ? AddText("←", PaleTextBrush, x, y) + 8 : x + 10;
+                x = i == 0 || refs[i].PointsToBranch ? AddText("←", Palette.PaleText, x, y) + 8 : x + 10;
                 x = AddLabel(refs[i].Text, refs[i].Style, x, y, refs[i].Target) + 11;
             }
         }
@@ -296,10 +289,10 @@ internal sealed class GraphScene
         const double width = ColumnWidth - 12;
         if (node.Kind == CommitNodeKind.Section)
         {
-            AddBlock($"{node.Section.Length} commits, click to show", PaleTextBrush, 12);
+            AddBlock($"{node.Section.Length} commits, click to show", Palette.PaleText, 12);
             return;
         }
-        var hash = _texts.Get(node.Commit.Id.ToShortString(), PaleTextBrush, isHash: true);
+        var hash = _texts.Get(node.Commit.Id.ToShortString(), Palette.PaleText, isHash: true);
         AddShape(hash, new Point(center.X - hash.Width / 2, center.Y + 10), null, null);
         if (GetNotice(node.Commit) is { } notice) AddBlock(notice, NoticeStyle.Text, 27);
         else AddBlock(GetSubject(node.Commit), textBrush, 27);
@@ -351,7 +344,7 @@ internal sealed class GraphScene
 
     private void AddCommitEdge(CommitEdge edge)
     {
-        var brush = edge.Child.IsUnreachable ? UnreachableBrush : LaneBrushes[(edge.ParentIndex == 0 ? edge.Child.Lane : edge.Lane) % LaneBrushes.Length];
+        var brush = edge.Child.IsUnreachable ? Palette.Unreachable : Palette.Lanes[(edge.ParentIndex == 0 ? edge.Child.Lane : edge.Lane) % Palette.Lanes.Length];
         var isHighlighted = _content.Ancestors.Contains(edge.Child.Commit.Id) && _content.Ancestors.Contains(edge.ParentId);
         // The line to the first parent is thicker than the lines to the other parents.
         var thickness = (edge.ParentIndex == 0 ? 2.5 : 1.3) + (isHighlighted ? 1.5 : 0);
@@ -365,7 +358,7 @@ internal sealed class GraphScene
         {
             // A short dotted line shows that the history continues although the parent is not displayed.
             var (from, to) = (ToPoint(start, startLane), ToPoint(start + RowHeight * 0.75, startLane));
-            Lines.Add(CreateLine(key, [from, from, to, to], new Pen(brush, 2, DashStyle.Dot), style, null, direction));
+            Lines.Add(CreateLine(key, [from, from, to, to], new Pen(brush, 2, DottedStyle), style, null, direction));
             return;
         }
 
@@ -429,18 +422,18 @@ internal sealed class GraphScene
         {
             var (name, fill, radius) = node.Kind switch
             {
-                ObjectNodeKind.Index => ("Index", "#FFE8CC", 0.0),
-                ObjectNodeKind.Tree => ($"{(node.IsExpanded ? "−" : "+")} tree {node.Id!.Value.ToShortString()}", "#DCE9F9", 0.0),
-                ObjectNodeKind.Blob => ($"blob {node.Id!.Value.ToShortString()}", "#FFFFFF", 12.0),
-                ObjectNodeKind.Tag => ($"tag {node.Id!.Value.ToShortString()}", "#FFF3C4", 6.0),
-                _ => ($"commit {node.Id!.Value.ToShortString()}", "#EAEEF2", 4.0)
+                ObjectNodeKind.Index => ("Index", Palette.IndexFill, 0.0),
+                ObjectNodeKind.Tree => ($"{(node.IsExpanded ? "−" : "+")} tree {node.Id!.Value.ToShortString()}", Palette.TreeFill, 0.0),
+                ObjectNodeKind.Blob => ($"blob {node.Id!.Value.ToShortString()}", Palette.Background, 12.0),
+                ObjectNodeKind.Tag => ($"tag {node.Id!.Value.ToShortString()}", Palette.TagFill, 6.0),
+                _ => ($"commit {node.Id!.Value.ToShortString()}", Palette.OtherFill, 4.0)
             };
             if (node.IsDangling && node.Kind == ObjectNodeKind.Tree) name = name[2..];
             var bounds = new Rect(GetColumnX(node.Column), GetY(node.Y) - ObjectHeight / 2, ObjectWidth, ObjectHeight);
-            Boxes.Add(new Box(bounds, Brush(fill), node.IsDangling ? DashedPen : ObjectPen, radius, node));
-            AddText(name, node.IsDangling ? PaleTextBrush : TextBrush, bounds.Left + 10, GetY(node.Y), isHash: node.Kind != ObjectNodeKind.Index);
+            Boxes.Add(new Box(bounds, fill, node.IsDangling ? DashedPen : ObjectPen, radius, node));
+            AddText(name, node.IsDangling ? Palette.PaleText : Palette.Text, bounds.Left + 10, GetY(node.Y), isHash: node.Kind != ObjectNodeKind.Index);
         }
-        if (layout.DanglingPosition is { } position) AddText("Unreachable objects", TextBrush, _objectsLeft, GetY(position));
+        if (layout.DanglingPosition is { } position) AddText("Unreachable objects", Palette.Text, _objectsLeft, GetY(position));
     }
 
     private void AddObjectEdge(ObjectEdge edge)
@@ -461,7 +454,7 @@ internal sealed class GraphScene
         var nameEnd = new Point(Math.Max(source.X + NameWidth, target.X) - 34, y);
         AddCurve(source, new Point(source.X + 34, y), nameEnd, withArrow: false);
         AddCurve(nameEnd, nameEnd, target);
-        AddShape(_texts.Get(Shorten(edge.Name, 18), TextBrush), new Point(source.X + 36, y - 17), null, null);
+        AddShape(_texts.Get(Shorten(edge.Name, 18), Palette.Text), new Point(source.X + 36, y - 17), null, null);
 
         void AddCurve(Point start, Point corner, Point end, bool withArrow = true)
         {

@@ -32,15 +32,13 @@ internal sealed class FileListView : UserControl
     private const string MarkedClass = "marked";
     private const string MarkingClass = "marking";
 
-    private static readonly IBrush PaleBrush = new SolidColorBrush(Color.Parse("#57606A"));
-    private static readonly IBrush MarkBrush = new SolidColorBrush(Color.Parse("#FFD8A8"));
-    private static readonly ImmutableDictionary<FileChangeKind, IBrush> StatusBrushes = new Dictionary<FileChangeKind, string>
+    private static readonly ImmutableDictionary<FileChangeKind, IBrush> StatusBrushes = new Dictionary<FileChangeKind, IBrush>
     {
-        [FileChangeKind.Added] = "#116329", [FileChangeKind.Modified] = "#7D4E00", [FileChangeKind.Deleted] = "#A40E26",
-        [FileChangeKind.Renamed] = "#0550AE", [FileChangeKind.Conflicted] = "#A40E26"
-    }.ToImmutableDictionary(pair => pair.Key, pair => (IBrush)new SolidColorBrush(Color.Parse(pair.Value)));
+        [FileChangeKind.Added] = Palette.Added, [FileChangeKind.Modified] = Palette.Modified, [FileChangeKind.Deleted] = Palette.Deleted,
+        [FileChangeKind.Renamed] = Palette.Accent, [FileChangeKind.Conflicted] = Palette.Deleted
+    }.ToImmutableDictionary();
 
-    private readonly ListBox _list = new() { Background = Brushes.White };
+    private readonly ListBox _list = new() { Background = Palette.Background };
     private readonly HashSet<string> _expanded = [];
     private IReadOnlyList<FileSection> _sections = [];
 
@@ -48,13 +46,10 @@ internal sealed class FileListView : UserControl
     {
         AutomationProperties.SetName(_list, name);
         _list.ItemTemplate = new FuncDataTemplate<FileRow>((row, _) => row is null ? null : CreateRow(row));
-        _list.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
-        {
-            Setters = { new Setter(PaddingProperty, new Thickness(0)), new Setter(MinHeightProperty, 0.0) }
-        });
+        ListStyles.Apply(_list, new Thickness(0));
         _list.Styles.Add(new Style(x => x.OfType<ListBox>().Class(MarkingClass).Descendant().OfType<Border>().Class(MarkedClass))
         {
-            Setters = { new Setter(Border.BackgroundProperty, MarkBrush) }
+            Setters = { new Setter(Border.BackgroundProperty, Palette.MarkedRow) }
         });
         _list.Tapped += (_, e) => Toggle((e.Source as StyledElement)?.DataContext as FileRow, isKey: false);
         // The list itself uses these keys for the selection.
@@ -141,14 +136,14 @@ internal sealed class FileListView : UserControl
 
     private static Border CreateRow(FileRow row)
     {
-        if (row.IsTitle) return new Border { Padding = new Thickness(12, 6, 12, 2), Child = new TextBlock { Text = row.Text, Foreground = PaleBrush, FontSize = 12 } };
+        if (row.IsTitle) return new Border { Padding = new Thickness(12, 6, 12, 2), Child = new TextBlock { Text = row.Text, Foreground = Palette.PaleText, FontSize = 12 } };
         var text = new TextBlock { Text = DetailsView.Clean(row.Text), TextWrapping = TextWrapping.Wrap };
         var panel = new DockPanel();
-        if (row.Folder is not null) AddLeft(row.IsExpanded ? "▾" : "▸", 14, PaleBrush);
+        if (row.Folder is not null) AddLeft(row.IsExpanded ? "▾" : "▸", 14, Palette.PaleText);
         if (row.Status is { } status) AddLeft(GetName(status), 70, StatusBrushes[status]);
         if (row.Note.Length > 0)
         {
-            var note = new TextBlock { Text = row.Note, Foreground = PaleBrush, FontSize = 12, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+            var note = new TextBlock { Text = row.Note, Foreground = Palette.PaleText, FontSize = 12, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
             DockPanel.SetDock(note, Dock.Right);
             panel.Children.Add(note);
         }

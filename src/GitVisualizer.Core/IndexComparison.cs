@@ -49,7 +49,7 @@ internal sealed class IndexComparison
         }
     }
 
-    public static IEnumerable<string> Compare(RepositoryState before, RepositoryState after, Func<ObjectId, Tree?> readTree, int maxFiles)
+    public static IEnumerable<(EventKind Kind, string Text)> Compare(RepositoryState before, RepositoryState after, Func<ObjectId, Tree?> readTree, int maxFiles)
     {
         if (before.Index is not { } oldIndex || after.Index is not { } newIndex) return [];
         var old = new Snapshot(before, readTree);
@@ -89,10 +89,11 @@ internal sealed class IndexComparison
         }
         return
         [
-            .. Limit(conflicts, "files have a merge conflict."), .. Limit(resolved, "files no longer have a merge conflict."),
-            .. Limit(staged, "changes were staged."), .. Limit(unstaged, "changes are no longer staged.")
+            .. Limit(EventKind.Conflict, conflicts, "files have a merge conflict."), .. Limit(EventKind.ConflictResolved, resolved, "files no longer have a merge conflict."),
+            .. Limit(EventKind.Staged, staged, "changes were staged."), .. Limit(EventKind.Unstaged, unstaged, "changes are no longer staged.")
         ];
 
-        IEnumerable<string> Limit(List<string> texts, string summary) => texts.Count > maxFiles ? [$"{texts.Count} {summary}"] : texts;
+        IEnumerable<(EventKind, string)> Limit(EventKind kind, List<string> texts, string summary) =>
+            (texts.Count > maxFiles ? [$"{texts.Count} {summary}"] : texts).Select(text => (kind, text));
     }
 }

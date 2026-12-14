@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using GitVisualizer.Core;
@@ -12,8 +13,6 @@ public sealed class IndexView : UserControl
     /// <summary>Changed files are emphasized as long as the changed elements in the graph.</summary>
     private static readonly TimeSpan MarkDuration = TimeSpan.FromMilliseconds(2200);
 
-    private static readonly IBrush PaleBrush = new SolidColorBrush(Color.Parse("#57606A"));
-    private static readonly IBrush LineBrush = new SolidColorBrush(Color.Parse("#D0D7DE"));
 
     private readonly CheckBox _unchangedBox = new() { Content = "Unchanged files", FontSize = 12, MinHeight = 0, Padding = new Thickness(6, 0, 0, 0), Margin = new Thickness(0, -6) };
     private readonly TextBlock _indexNote = CreateNote();
@@ -21,6 +20,7 @@ public sealed class IndexView : UserControl
     private readonly DispatcherTimer _timer = new() { Interval = MarkDuration };
     private readonly HashSet<string> _markedInIndex = [];
     private readonly HashSet<string> _markedInCommit = [];
+    private readonly List<Control> _helpLinks = [];
     private GraphContent? _content;
     private bool _isUpdating;
 
@@ -29,17 +29,19 @@ public sealed class IndexView : UserControl
         _timer.Tick += (_, _) => StopMarking();
         _unchangedBox.IsCheckedChanged += (_, _) => { if (!_isUpdating) ShowUnchangedChanged?.Invoke(); };
         DockPanel.SetDock(_unchangedBox, Dock.Right);
-        var index = CreateColumn("Index (staged)", _unchangedBox, _indexNote, IndexList);
-        var commit = CreateColumn("Last commit (HEAD)", null, _commitNote, CommitList);
-        commit.BorderBrush = LineBrush;
+        var index = CreateColumn("Index (staged)", new IndexPage(), _unchangedBox, _indexNote, IndexList);
+        var commit = CreateColumn("Last commit (HEAD)", new LastCommitPage(), null, _commitNote, CommitList);
+        commit.BorderBrush = Palette.Border;
         commit.BorderThickness = new Thickness(1, 0, 0, 0);
         Grid.SetColumn(commit, 1);
-        Content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Background = Brushes.White, Children = { index, commit } };
+        Content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Background = Palette.Background, Children = { index, commit } };
         Show(null);
     }
 
     /// <summary>Raised if the user changes <see cref="ShowUnchanged"/>.</summary>
     public event Action? ShowUnchangedChanged;
+
+    internal event Action<HelpPage>? HelpRequested;
 
     public bool ShowUnchanged
     {
@@ -72,6 +74,7 @@ public sealed class IndexView : UserControl
         }
 
         var state = content.State;
+        foreach (var link in _helpLinks) link.IsVisible = content.View.ShowExplanations;
         UpdateCommitNote(state, files);
         if (previous is not null && ReferenceEquals(previous.Files, files) && previous.View.ShowUnchanged == content.View.ShowUnchanged) return;
         if (previous?.Files is { } old && !ReferenceEquals(old, files)) Mark(old, files, content.View);
@@ -122,13 +125,19 @@ public sealed class IndexView : UserControl
         IndexList.IsMarking = CommitList.IsMarking = false;
     }
 
-    private static TextBlock CreateNote() => new() { Foreground = PaleBrush, FontSize = 12, Margin = new Thickness(12, 0, 12, 4), TextWrapping = TextWrapping.Wrap };
+    private static TextBlock CreateNote() => new() { Foreground = Palette.PaleText, FontSize = 12, Margin = new Thickness(12, 0, 12, 4), TextWrapping = TextWrapping.Wrap };
 
-    private static Border CreateColumn(string title, Control? option, TextBlock note, Control list)
+    private Border CreateColumn(string title, HelpPage help, Control? option, TextBlock note, Control list)
     {
-        var header = new DockPanel { Margin = new Thickness(12, 5, 12, 1) };
+        var header = new DockPanel { Margin = new Thickness(12, 5, 12, 1), LastChildFill = false };
         if (option is not null) header.Children.Add(option);
-        header.Children.Add(new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        header.Children.Add(new TextBlock { Text = title, FontWeight = FontWeight.SemiBold });
+        var link = RichText.CreateLink("What is this?");
+        (link.FontSize, link.Margin, link.VerticalAlignment) = (12, new Thickness(10, 0), VerticalAlignment.Center);
+        ((TextBlock)link.Content!).TextWrapping = TextWrapping.NoWrap;
+        link.Click += (_, _) => HelpRequested?.Invoke(help);
+        _helpLinks.Add(link);
+        header.Children.Add(link);
         DockPanel.SetDock(header, Dock.Top);
         DockPanel.SetDock(note, Dock.Top);
         return new Border { Child = new DockPanel { Children = { header, note, list } } };

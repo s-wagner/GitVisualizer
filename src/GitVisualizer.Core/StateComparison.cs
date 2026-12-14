@@ -2,10 +2,19 @@ using System.Collections.Immutable;
 
 namespace GitVisualizer.Core;
 
+public enum EventKind
+{
+    NewCommit, MergeCommit, FastForward, BranchMoved, BranchMovedBack, CommitReplaced, Rebased,
+    BranchCreated, BranchDeleted, BranchRenamed, HeadSwitched, HeadDetached,
+    RemoteUpdated, UpstreamChanged, TagChanged, StashAdded, StashRemoved, OtherRefChanged, WorktreeChanged,
+    OperationStarted, OperationEnded, Staged, Unstaged, Conflict, ConflictResolved,
+    ReachabilityChanged, ObjectsRemoved, Damaged
+}
+
 /// <summary>An observed change in plain words.</summary>
 /// <param name="Commits">Affected commits. They can be removed later.</param>
 /// <param name="Refs">Full names of affected refs, including HEAD.</param>
-public sealed record RepositoryEvent(DateTimeOffset When, string Text, ImmutableArray<ObjectId> Commits, ImmutableArray<string> Refs);
+public sealed record RepositoryEvent(DateTimeOffset When, EventKind Kind, string Text, ImmutableArray<ObjectId> Commits, ImmutableArray<string> Refs);
 
 /// <summary>
 /// Describes the difference between two states. The text contains the observed effect.
@@ -56,14 +65,14 @@ public sealed class StateComparison
         comparison.CompareWorktrees();
         comparison.CompareUpstreams();
         comparison.CompareOperations();
-        foreach (var text in IndexComparison.Compare(before, after, readTree, MaxFiles)) comparison.Add(text, [], []);
+        foreach (var (kind, text) in IndexComparison.Compare(before, after, readTree, MaxFiles)) comparison.Add(kind, text, [], []);
         comparison.AddRemainingCommits();
         comparison.CompareObjects();
         return [.. comparison._events];
     }
 
-    private void Add(string text, IEnumerable<ObjectId?> commits, IEnumerable<string> refs) =>
-        _events.Add(new RepositoryEvent(_when, text, [.. commits.OfType<ObjectId>().Distinct()], [.. refs]));
+    private void Add(EventKind kind, string text, IEnumerable<ObjectId?> commits, IEnumerable<string> refs) =>
+        _events.Add(new RepositoryEvent(_when, kind, text, [.. commits.OfType<ObjectId>().Distinct()], [.. refs]));
 
     private static string Count(int number, string noun) => number == 1 ? $"1 {noun}" : $"{number} {noun}s";
 
@@ -122,7 +131,7 @@ public sealed class StateComparison
                 foreach (var (oldName, newName) in FindRenamedBranches(before, after))
                 {
                     remaining.RemoveAll(change => change.Name == oldName || change.Name == newName);
-                    Add($"Branch {Ref.GetShortName(oldName)} was renamed to {Ref.GetShortName(newName)}.", [after[newName].Peeled], [newName]);
+                    Add(EventKind.BranchRenamed, $"Branch {Ref.GetShortName(oldName)} was renamed to {Ref.GetShortName(newName)}.", [after[newName].Peeled], [newName]);
                 }
             }
             if (remaining.Count > MaxRefsOfOneKind)
@@ -134,8 +143,10 @@ public sealed class StateComparison
                     RefKind.Tag => "tags",
                     _ => "refs"
                 };
-                var verb = remaining.All(change => change.Old is null) ? "created" : remaining.All(change => change.New is null) ? "deleted" : "changed";
-                Add($"{remaining.Count} {noun} were {verb}.", remaining.Select(change => change.New?.Peeled), remaining.Select(change => change.Name));
+                var isCreated = remaining.All(change => change.Old is null);
+                var isDeleted = remaining.All(change => change.New is null);
+                var verb = isCreated ? "created" : isDeleted ? "deleted" : "changed";
+                Add(GetKind(group.Key, isCreated, isDeleted), $"{remaining.Count} {noun} were {verb}.", remaining.Select(change => change.New?.Peeled), remaining.Select(change => change.Name));
                 continue;
             }
             foreach (var (name, old, current) in remaining) CompareRef(name, old, current);
@@ -145,6 +156,14 @@ public sealed class StateComparison
         static Dictionary<string, Ref> GetRefs(RepositoryState state) => state.Refs
             .Where(r => r.Target is not null && r.SymbolicTarget is null && r.Kind != RefKind.Stash).ToDictionary(r => r.Name);
     }
+
+    private static EventKind GetKind(RefKind kind, bool isCreated, bool isDeleted) => kind switch
+    {
+        RefKind.Branch => isCreated ? EventKind.BranchCreated : isDeleted ? EventKind.BranchDeleted : EventKind.BranchMoved,
+        RefKind.RemoteBranch => EventKind.RemoteUpdated,
+        RefKind.Tag => EventKind.TagChanged,
+        _ => EventKind.OtherRefChanged
+    };
 
     private IEnumerable<(string OldName, string NewName)> FindRenamedBranches(Dictionary<string, Ref> before, Dictionary<string, Ref> after)
     {
@@ -185,7 +204,7 @@ public sealed class StateComparison
             (null, _) => $"{subject} was created at {newId.Value.ToShortString()}{note}.",
             _ => $"{subject} now points to {newId.Value.ToShortString()}{note}."
         };
-        Add(involved.Introduction + text + involved.Consequence, [newId, .. involved.All, newId is null ? oldId : null], [name]);
+        Add(GetKind(kind, oldId is null, newId is null), involved.Introduction + text + involved.Consequence, [newId, .. involved.All, newId is null ? oldId : null], [name]);
     }
 
     /// <summary>Describes how a branch or a detached HEAD moved.</summary>
@@ -201,8 +220,10 @@ public sealed class StateComparison
         var involved = TakeInvolved(oldId, newId);
 
         string text;
+        EventKind kind;
         if (isReplaced)
         {
+            kind = EventKind.CommitReplaced;
             var state = !_after.Commits.ContainsKey(oldId) ? "The old commit does not exist any more."
                 : _after.UnreachableCommits.Contains(oldId) ? "The old commit still exists but is unreachable."
                 : "The old commit is still reachable from another ref.";
@@ -210,24 +231,28 @@ public sealed class StateComparison
         }
         else if (recreated is { Count: > 0 })
         {
+            kind = EventKind.Rebased;
             var verb = recreated.Count == 1 ? "was recreated with a new hash" : "were recreated with new hashes";
             text = $"{Count(recreated.Count, "commit")} {verb} on top of {recreated.Base.ToShortString()}. {subject} moved from {from} to {to} (rebase).{involved.Consequence}";
         }
         else if (isForward && involved.Added.Count == 0)
         {
             // A reset can lead forward as well, but that is not called a fast-forward.
-            text = (operation is null or "merge" or "pull" or "rebase" ? $"{subject} was fast-forwarded to {to}" : $"{subject} moved forward to {to}")
+            kind = operation is null or "merge" or "pull" or "rebase" ? EventKind.FastForward : EventKind.BranchMoved;
+            text = (kind == EventKind.FastForward ? $"{subject} was fast-forwarded to {to}" : $"{subject} moved forward to {to}")
                 + $"{cause}.{involved.Consequence}";
         }
         else if (GetAncestors(oldId).Contains(newId))
         {
+            kind = EventKind.BranchMovedBack;
             text = $"{subject} moved back to {to}{cause}.{involved.Consequence}";
         }
         else
         {
+            kind = !involved.Added.Contains(newId) ? EventKind.BranchMoved : _after.Commits[newId].Parents.Length > 1 ? EventKind.MergeCommit : EventKind.NewCommit;
             text = $"{involved.Introduction}{subject} moved from {from} to {to}{cause}.{involved.Consequence}";
         }
-        Add(text, [newId, .. involved.All, isReplaced ? oldId : null], [refName]);
+        Add(kind, text, [newId, .. involved.All, isReplaced ? oldId : null], [refName]);
     }
 
     /// <summary>The new commit takes the place of the old one, which is the only one that is left out.</summary>
@@ -250,9 +275,9 @@ public sealed class StateComparison
         foreach (var id in added) TakeInvolved(null, id);
         foreach (var id in removed) TakeInvolved(id, null);
         if (added.Count > 0)
-            Add(added.Count == 1 ? $"Changes were stashed as stash@{{{_after.Stashes.IndexOf(added[0])}}}." : $"{added.Count} stash entries were added.", added.Select(id => (ObjectId?)id), []);
+            Add(EventKind.StashAdded, added.Count == 1 ? $"Changes were stashed as stash@{{{_after.Stashes.IndexOf(added[0])}}}." : $"{added.Count} stash entries were added.", added.Select(id => (ObjectId?)id), []);
         if (removed.Count > 0)
-            Add(removed.Count == 1 ? "A stash entry was removed." : $"{removed.Count} stash entries were removed.", removed.Select(id => (ObjectId?)id), []);
+            Add(EventKind.StashRemoved, removed.Count == 1 ? "A stash entry was removed." : $"{removed.Count} stash entries were removed.", removed.Select(id => (ObjectId?)id), []);
     }
 
     private void CompareHead()
@@ -267,7 +292,7 @@ public sealed class StateComparison
         }
         // Only a detached HEAD can be the last one that led to a commit.
         var involved = TakeInvolved(before.IsDetached ? before.Target : null, after.Target);
-        Add($"{involved.Introduction}HEAD now points {Describe(after)}.{(after.Target is null ? " This branch has no commits yet." : "")}{involved.Consequence}",
+        Add(after.IsDetached ? EventKind.HeadDetached : EventKind.HeadSwitched, $"{involved.Introduction}HEAD now points {Describe(after)}.{(after.Target is null ? " This branch has no commits yet." : "")}{involved.Consequence}",
             [after.Target, .. involved.All], after.Branch is { } branch ? ["HEAD", branch] : ["HEAD"]);
     }
 
@@ -288,13 +313,13 @@ public sealed class StateComparison
             // If the branch stays the same, its movement was already described.
             if (old is not null && (head.Branch is not null ? head.Branch == old.Branch : head == old)) continue;
             var involved = TakeInvolved(old is { IsDetached: true } ? old.Target : null, head.Target);
-            Add(involved.Introduction + (old is null ? $"Worktree {name} was added. Its own HEAD points {Describe(head)}." : $"HEAD of worktree {name} now points {Describe(head)}.")
+            Add(EventKind.WorktreeChanged, involved.Introduction + (old is null ? $"Worktree {name} was added. Its own HEAD points {Describe(head)}." : $"HEAD of worktree {name} now points {Describe(head)}.")
                 + involved.Consequence, [head.Target, .. involved.All], []);
         }
         foreach (var (name, head) in before.Where(pair => !after.ContainsKey(pair.Key)))
         {
             var involved = TakeInvolved(head.Target, null);
-            Add($"Worktree {name} was removed.{involved.Consequence}", [.. involved.All], []);
+            Add(EventKind.WorktreeChanged, $"Worktree {name} was removed.{involved.Consequence}", [.. involved.All], []);
         }
     }
 
@@ -305,7 +330,7 @@ public sealed class StateComparison
         {
             var upstream = _after.Upstreams.GetValueOrDefault(name);
             if (upstream == _before.Upstreams.GetValueOrDefault(name)) continue;
-            Add(upstream is null ? $"Branch {Ref.GetShortName(name)} has no upstream any more." : $"{Ref.GetShortName(upstream)} is now the upstream of branch {Ref.GetShortName(name)}.",
+            Add(EventKind.UpstreamChanged, upstream is null ? $"Branch {Ref.GetShortName(name)} has no upstream any more." : $"{Ref.GetShortName(upstream)} is now the upstream of branch {Ref.GetShortName(name)}.",
                 [], upstream is null ? [name] : [name, upstream]);
         }
     }
@@ -315,7 +340,7 @@ public sealed class StateComparison
         foreach (var (operation, name) in OperationNames)
         {
             var isActive = _after.Operations.HasFlag(operation);
-            if (isActive != _before.Operations.HasFlag(operation)) Add(isActive ? $"A {name} is in progress." : $"The {name} is no longer in progress.", [], []);
+            if (isActive != _before.Operations.HasFlag(operation)) Add(isActive ? EventKind.OperationStarted : EventKind.OperationEnded, isActive ? $"A {name} is in progress." : $"The {name} is no longer in progress.", [], []);
         }
     }
 
@@ -324,14 +349,14 @@ public sealed class StateComparison
     {
         var unreachable = _added.Where(_after.UnreachableCommits.Contains).ToList();
         var reachable = _added.Except(unreachable).ToList();
-        AddEvent(reachable, count => count == 1 ? "1 new commit appeared." : $"{count} new commits appeared.");
-        AddEvent(unreachable, count => count == 1 ? "1 new commit appeared that no ref leads to." : $"{count} new commits appeared that no ref leads to.");
-        AddEvent(_lost, count => $"{Count(count, "commit")} became unreachable.");
-        AddEvent(_found, count => count == 1 ? "1 commit is reachable again." : $"{count} commits are reachable again.");
+        AddEvent(EventKind.NewCommit, reachable, count => count == 1 ? "1 new commit appeared." : $"{count} new commits appeared.");
+        AddEvent(EventKind.ReachabilityChanged, unreachable, count => count == 1 ? "1 new commit appeared that no ref leads to." : $"{count} new commits appeared that no ref leads to.");
+        AddEvent(EventKind.ReachabilityChanged, _lost, count => $"{Count(count, "commit")} became unreachable.");
+        AddEvent(EventKind.ReachabilityChanged, _found, count => count == 1 ? "1 commit is reachable again." : $"{count} commits are reachable again.");
 
-        void AddEvent(IReadOnlyCollection<ObjectId> commits, Func<int, string> getText)
+        void AddEvent(EventKind kind, IReadOnlyCollection<ObjectId> commits, Func<int, string> getText)
         {
-            if (commits.Count > 0) Add(getText(commits.Count), commits.Select(id => (ObjectId?)id), []);
+            if (commits.Count > 0) Add(kind, getText(commits.Count), commits.Select(id => (ObjectId?)id), []);
         }
     }
 
@@ -339,11 +364,11 @@ public sealed class StateComparison
     {
         var missing = FindDamage(_after).Except(FindDamage(_before)).Count();
         if (missing > 0)
-            Add($"{Count(missing, "commit")} cannot be found although other commits or refs need {(missing == 1 ? "it" : "them")}. The repository is incomplete.", [], []);
+            Add(EventKind.Damaged, $"{Count(missing, "commit")} cannot be found although other commits or refs need {(missing == 1 ? "it" : "them")}. The repository is incomplete.", [], []);
         // New objects would hide how many were removed, so the number is only known without them.
         var removed = _before.ObjectCount - _after.ObjectCount;
         if (removed > 0 && missing == 0 && _after.Commits.Keys.All(_before.Commits.ContainsKey))
-            Add($"{Count(removed, "unreachable object")} {(removed == 1 ? "was" : "were")} removed from the repository.", [], []);
+            Add(EventKind.ObjectsRemoved, $"{Count(removed, "unreachable object")} {(removed == 1 ? "was" : "were")} removed from the repository.", [], []);
 
         // Git removes unreachable commits one after the other, so their parents can be missing without any damage.
         static IEnumerable<ObjectId> FindDamage(RepositoryState state) =>

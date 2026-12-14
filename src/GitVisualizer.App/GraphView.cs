@@ -1,4 +1,6 @@
 using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
@@ -23,11 +25,14 @@ public sealed class GraphView : Control
     private bool _isFrameRequested;
     private RepositoryEvent? _highlight;
     private HashSet<ObjectId> _highlightedCommits = [];
+    private double _magnification = 1;
 
     public GraphView()
     {
         ClipToBounds = true;
         Focusable = true;
+        AutomationProperties.SetHelpText(this, "Use the arrow keys to select commits and refs.");
+        UpdateAccessibleName();
     }
 
     /// <summary>Raised with null if the user clicks beside all elements.</summary>
@@ -96,8 +101,36 @@ public sealed class GraphView : Control
         else if (wasAtStart) MoveToStart();
         if (turned && content!.SelectedCommit is { } selected) BringIntoView(selected);
         UpdateTransition(turned ? null : oldContent, oldScene, (oldOffset - _offset) / _scale);
+        UpdateAccessibleName();
         InvalidateVisual();
     }
+
+    /// <summary>The graph is a single control, so its name tells which element is selected.</summary>
+    private void UpdateAccessibleName()
+    {
+        var description = _content?.Selection switch
+        {
+            CommitSelection { Id: var id } => $"commit {id.ToShortString()} {_content.State.Commits[id].Subject}"
+                + (_content.State.UnreachableCommits.Contains(id) ? ", unreachable" : "")
+                + string.Concat(GetTargets(id).Select(target => ", " + Describe(target))),
+            { } selection => Describe(selection),
+            _ => "nothing selected"
+        };
+        AutomationProperties.SetName(this, $"Commit graph, {description}");
+
+        static string Describe(Selection selection) => selection switch
+        {
+            RefSelection { Name: var name } => Ref.GetShortName(name),
+            HeadSelection { Worktree: { } worktree } => $"HEAD of worktree {worktree}",
+            _ => "HEAD"
+        };
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new ControlAutomationPeer(this);
+
+    /// <summary>Refs and HEAD that are displayed beside a commit, in this order.</summary>
+    private IEnumerable<Selection> GetTargets(ObjectId id) =>
+        _scene?.Labels.Where(label => label.Commit == id && label.Target is RefSelection or HeadSelection).Select(label => label.Target!) ?? [];
 
     /// <summary>Changes of the repository are animated, changes of the selection or the options are not.</summary>
     private void UpdateTransition(GraphContent? previous, GraphScene? scene, Vector shift)
@@ -161,9 +194,16 @@ public sealed class GraphView : Control
 
     private void MoveToStart() => _offset = IsHorizontal ? new Vector(GetStartX(Bounds.Width), _offset.Y) : new Vector(_offset.X, 0);
 
+    /// <summary>Displays everything larger, independent of the zoom chosen by the user.</summary>
+    public void SetMagnification(double magnification)
+    {
+        Zoom(magnification / _magnification, default);
+        _magnification = magnification;
+    }
+
     public void ResetView()
     {
-        _scale = 1;
+        _scale = _magnification;
         _offset = default;
         MoveToStart();
         InvalidateVisual();
@@ -172,7 +212,7 @@ public sealed class GraphView : Control
     public void FitToWindow()
     {
         if (_scene is not { Extent: { Width: > 0, Height: > 0 } extent } || Bounds.Width <= 0) return;
-        _scale = Math.Clamp(Math.Min(Bounds.Width / extent.Width, Bounds.Height / extent.Height), MinScale, 1);
+        _scale = Math.Clamp(Math.Min(Bounds.Width / extent.Width, Bounds.Height / extent.Height), MinScale, _magnification);
         _offset = default;
         MoveToStart();
         InvalidateVisual();
@@ -193,6 +233,18 @@ public sealed class GraphView : Control
         if (_scene?.FindCommit(id) is not { } position) return false;
         Center(position);
         return true;
+    }
+
+    /// <summary>Moves the view only as far as necessary.</summary>
+    private void ScrollTo(ObjectId id)
+    {
+        if (_scene?.FindCommit(id) is not { } position) return;
+        var screen = ToScreen(position);
+        var margin = GraphScene.RowHeight * _scale * 0.8;
+        Pan(new Vector(IsHorizontal ? GetShift(screen.X, Bounds.Width, margin * 2) : 0, GetShift(screen.Y, Bounds.Height, margin)));
+
+        static double GetShift(double value, double size, double margin) =>
+            value < margin ? margin - value : value > size - margin ? Math.Max(size - margin, margin) - value : 0;
     }
 
     private void Center(Point position)
@@ -233,16 +285,33 @@ public sealed class GraphView : Control
     public override void Render(DrawingContext context)
     {
         RenderCount++;
+        Draw(context, Bounds.Size, isAnimated: true);
+    }
+
+    /// <summary>Size of the visible part without the empty area beside and below the graph.</summary>
+    internal Size ExportSize
+    {
+        get
+        {
+            if (_scene is null) return default;
+            var end = ToScreen(new Point(_scene.Extent.Width, _scene.Extent.Height));
+            return new Size(Math.Min(Bounds.Width, end.X), Math.Min(Bounds.Height, end.Y));
+        }
+    }
+
+    /// <param name="isAnimated">False to draw the final state.</param>
+    internal void Draw(DrawingContext context, Size size, bool isAnimated)
+    {
         // The whole area has to be painted to receive pointer events.
-        context.FillRectangle(Brushes.White, new Rect(Bounds.Size));
+        context.FillRectangle(Palette.Background, new Rect(size));
         if (_content is null || _scene is null) return;
-        var visible = new Rect(ToContent(default), ToContent(new Point(Bounds.Width, Bounds.Height))).Inflate(GraphScene.RowHeight);
+        var visible = new Rect(ToContent(default), ToContent(new Point(size.Width, size.Height))).Inflate(GraphScene.RowHeight);
 
         using var transform = context.PushTransform(Matrix.CreateScale(_scale, _scale) * Matrix.CreateTranslation(_offset));
         // Text is unreadable and slow if it is very small.
         var painter = new GraphPainter(visible, showTexts: _scale * TextCache.FontSize >= 3);
         if (_transition is { IsFinished: true }) _transition = null;
-        if (_transition is null) painter.Draw(context, _scene);
+        if (_transition is null || !isAnimated) painter.Draw(context, _scene);
         else _transition.Draw(context, painter);
         if (_highlight is null) return;
         foreach (var node in _scene.Nodes)
@@ -320,6 +389,54 @@ public sealed class GraphView : Control
     {
         base.OnPointerCaptureLost(e);
         _dragStart = null;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.KeyModifiers is not (KeyModifiers.None or KeyModifiers.Shift)) return;
+        var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
+        switch (e.Key)
+        {
+            case Key.Up: if (IsHorizontal) SelectRef(1); else SelectCommit(-1); break;
+            case Key.Down: if (IsHorizontal) SelectRef(-1); else SelectCommit(1); break;
+            case Key.Left: if (IsHorizontal) SelectCommit(1); else SelectRef(-1); break;
+            case Key.Right: if (IsHorizontal) SelectCommit(-1); else SelectRef(1); break;
+            case Key.Add or Key.OemPlus: Zoom(1.2, center); break;
+            case Key.Subtract or Key.OemMinus: Zoom(1 / 1.2, center); break;
+            case Key.D0 or Key.NumPad0: ResetView(); break;
+            case Key.Apps or Key.F10 when e.Key == Key.Apps || e.KeyModifiers == KeyModifiers.Shift:
+                if (_content?.Selection is { } selection) MenuRequested?.Invoke(selection);
+                break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    /// <param name="distance">1 for the next older commit, -1 for the next newer one.</param>
+    private void SelectCommit(int distance)
+    {
+        if (_content is not { } content) return;
+        var nodes = content.History.Nodes;
+        if (nodes.IsEmpty)
+        {
+            // Only HEAD is displayed.
+            Selected?.Invoke(new HeadSelection(null));
+            return;
+        }
+        // Without a selection the first step leads to the current commit.
+        var row = content.SelectedCommit is { } id && content.History.ById.TryGetValue(id, out var node) ? Math.Clamp(node.Row + distance, 0, nodes.Length - 1)
+            : content.State.Head.Target is { } head && content.History.ById.TryGetValue(head, out var current) ? current.Row : 0;
+        var next = nodes[row].Commit.Id;
+        Selected?.Invoke(new CommitSelection(next));
+        ScrollTo(next);
+    }
+
+    private void SelectRef(int distance)
+    {
+        if (_content is not { SelectedCommit: { } id } content) return;
+        List<Selection> targets = [new CommitSelection(id), .. GetTargets(id)];
+        Selected?.Invoke(targets[Math.Clamp(targets.IndexOf(content.Selection!) + distance, 0, targets.Count - 1)]);
     }
 
     private void Click(Point position)

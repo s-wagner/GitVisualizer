@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using GitVisualizer.App;
@@ -232,6 +233,259 @@ public class WindowTests(ITestOutputHelper output)
             TakePicture(window, "14-horizontal");
             graph.FitToWindow();
             TakePicture(window, "15-horizontal-fit");
+            window.Close();
+        });
+    }
+
+    private static double GetContrast(IBrush first, IBrush second)
+    {
+        var (a, b) = (GetLuminance(first), GetLuminance(second));
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+
+        static double GetLuminance(IBrush brush)
+        {
+            var color = ((ISolidColorBrush)brush).Color;
+            return 0.2126 * GetLinear(color.R) + 0.7152 * GetLinear(color.G) + 0.0722 * GetLinear(color.B);
+        }
+
+        static double GetLinear(byte value) => value / 255.0 is var part && part <= 0.04045 ? part / 12.92 : Math.Pow((part + 0.055) / 1.055, 2.4);
+    }
+
+    [Fact]
+    public async Task ColorsAreReadable() => await RunAsync(() =>
+    {
+        (string Name, IBrush Text, IBrush Fill)[] texts =
+        [
+            .. new[] { Palette.Background, Palette.Panel, Palette.Selection, Palette.MarkedRow, Palette.BranchFill, Palette.TagFill, Palette.StashFill, Palette.OtherFill, Palette.IndexFill, Palette.TreeFill }
+                .Select((fill, i) => ($"text {i}", Palette.Text, fill)),
+            ("pale", Palette.PaleText, Palette.Background), ("pale on panel", Palette.PaleText, Palette.Panel), ("pale on selection", Palette.PaleText, Palette.Selection),
+            ("link", Palette.Accent, Palette.Background), ("link on panel", Palette.Accent, Palette.Panel), ("head", Palette.Background, Palette.Text),
+            ("notice", Palette.NoticeText, Palette.NoticeFill), ("notice bar", Palette.Text, Palette.NoticeFill),
+            .. new[] { Palette.Added, Palette.Modified, Palette.Deleted, Palette.Accent, Palette.PaleText }.SelectMany((brush, i) =>
+                new[] { ($"status {i}", brush, Palette.Background), ($"marked status {i}", brush, Palette.MarkedRow) })
+        ];
+        // Graphical elements need less contrast than text.
+        (string Name, IBrush Line, IBrush Fill)[] lines =
+        [
+            ("branch", Palette.BranchBorder, Palette.Background), ("tag", Palette.TagBorder, Palette.Background), ("stash", Palette.StashBorder, Palette.Background),
+            ("mark", Palette.Mark, Palette.Background), ("dashed", Palette.PaleText, Palette.Background),
+            .. Palette.Lanes.Select((lane, i) => ($"lane {i}", lane, Palette.Background))
+        ];
+        var isDark = Palette.IsDark;
+        var failures = new List<string>();
+        foreach (var theme in new[] { false, true })
+        {
+            Palette.SetTheme(theme);
+            foreach (var (name, text, fill) in texts) if (GetContrast(text, fill) < 4.5) failures.Add($"{name}, dark {theme}: {GetContrast(text, fill):F2}");
+            foreach (var (name, line, fill) in lines) if (GetContrast(line, fill) < 3) failures.Add($"{name}, dark {theme}: {GetContrast(line, fill):F2}");
+        }
+        Palette.SetTheme(isDark);
+        Assert.Empty(failures);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public async Task HelpPresentationAndLayout()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        for (var i = 1; i <= 4; i++) repository.Commit($"Commit {i}");
+        repository.Git("tag", "v1");
+        repository.Git("branch", "other", "HEAD~1");
+        var store = new SettingsStore(Path.Combine(repository.BaseDirectory, ".gitvisualizer"));
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow(store);
+            window.Show();
+            var help = window.FindControl<HelpView>("Help")!;
+            var start = window.FindControl<StartView>("Start")!;
+            var details = GetDetails(window);
+            var graph = GetGraph(window);
+            var events = window.FindControl<EventsView>("Events")!;
+            var grid = window.FindControl<Grid>("ContentGrid")!;
+            graph.PrefersReducedMotion = () => true;
+            void PressKey(PhysicalKey key) => window.KeyPressQwerty(key, RawInputModifiers.None);
+            static void Press(Control parent, string text) => parent.GetVisualDescendants().OfType<Button>()
+                .First(button => VisualTexts.Get(button).Contains(text)).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+            // Help is available without a repository.
+            Assert.True(start.IsVisible && !details.IsVisible && !events.IsVisible);
+            TakePicture(window, "70-start");
+            PressKey(PhysicalKey.F1);
+            Assert.Contains("Presentation", help.AllText, StringComparison.OrdinalIgnoreCase);
+            TakePicture(window, "71-help");
+            Press(help, "Legend: shapes, lines and colors");
+            window.Height = 1500;
+            TakePicture(window, "72-legend");
+            window.Height = 760;
+            Press(help, "← Back");
+            Press(help, "Glossary: terms of Git");
+            TakePicture(window, "73-glossary");
+            Press(help, "Branch");
+            Assert.Contains("movable pointer", help.AllText);
+            Press(help, "HEAD");
+            Assert.Contains("where you are", help.AllText);
+            Press(help, "← Back");
+            Assert.Contains("movable pointer", help.AllText);
+            PressKey(PhysicalKey.F1);
+            Assert.False(help.IsVisible);
+
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("4 commits, 0"));
+            Assert.True(!start.IsVisible && details.IsVisible);
+            window.UpdateLayout();
+            Assert.Equal(760, window.Height);
+            Assert.Equal(340, details.Bounds.Width);
+
+            // Along the history with the keyboard.
+            graph.Focus(NavigationMethod.Tab);
+            string? Name() => Avalonia.Automation.AutomationProperties.GetName(graph);
+            Assert.Equal("Commit graph, nothing selected", Name());
+            PressKey(PhysicalKey.ArrowDown);
+            await WaitUntilAsync(() => Name()!.Contains("Commit 4"));
+            Assert.EndsWith("Commit 4, main, HEAD, v1", Name());
+            TakePicture(window, "74-keyboard");
+            PressKey(PhysicalKey.ArrowDown);
+            await WaitUntilAsync(() => Name()!.Contains("Commit 3, other"));
+            PressKey(PhysicalKey.ArrowRight);
+            await WaitUntilAsync(() => Name() == "Commit graph, other");
+            Assert.Contains("What is this?", details.AllText);
+            Assert.Contains("git switch makes it the current one", details.AllText);
+            PressKey(PhysicalKey.ArrowRight);
+            PressKey(PhysicalKey.ArrowUp);
+            await WaitUntilAsync(() => Name()!.Contains("Commit 4"));
+            PressKey(PhysicalKey.ArrowUp);
+            PressKey(PhysicalKey.Escape);
+            await WaitUntilAsync(() => Name()!.Contains("nothing selected"));
+
+            // An event is explained until something else is selected.
+            repository.Git("reset", "-q", "--hard", "HEAD~2");
+            await WaitUntilAsync(() => events.Events.Length > 0);
+            events.SelectedEvent = events.Events.First(item => item.Kind == EventKind.BranchMovedBack);
+            Assert.True(help.IsVisible && !details.IsVisible);
+            Assert.Contains("points to an earlier commit", help.AllText);
+            TakePicture(window, "75-event");
+            Press(help, "main");
+            await WaitUntilAsync(() => Name() == "Commit graph, main");
+            Assert.True(details.IsVisible && !help.IsVisible && events.SelectedEvent is null);
+            Press(details, "branch");
+            Assert.Contains("movable pointer", help.AllText);
+            PressKey(PhysicalKey.Escape);
+            Press(window.FindControl<IndexView>("Files")!, "What is this?");
+            Assert.Contains("does not display the working directory", help.AllText);
+            TakePicture(window, "76-index");
+            PressKey(PhysicalKey.Escape);
+            Assert.Equal("Commit graph, main", Name());
+            TakePicture(window, "77-explanation");
+            FindBox(window, "ExplanationsBox").IsChecked = false;
+            await WaitUntilAsync(() => !details.AllText.Contains("What is this?"));
+
+            // The presentation mode changes only the display.
+            TakePicture(window, "78-before");
+            PressKey(PhysicalKey.F11);
+            repository.Commit("Presented");
+            var text = window.FindControl<TextBlock>("LastEventText")!;
+            await WaitUntilAsync(() => text.Text!.StartsWith("New commit"));
+            TakePicture(window, "79-presentation");
+            Assert.Equal(grid.Bounds.Height, graph.Bounds.Height);
+            Assert.Equal(window.Width, graph.Bounds.Width);
+            PressKey(PhysicalKey.Escape);
+            window.UpdateLayout();
+            Assert.Equal(340, details.Bounds.Width);
+            Assert.NotEqual(grid.Bounds.Height, graph.Bounds.Height);
+            repository.Git("reset", "-q", "--hard", "HEAD~1");
+            await WaitUntilAsync(() => GetStatus(window).Contains("5 commits, 1 unreachable"));
+
+            // Everything stays usable in both themes and all sizes.
+            FindBox(window, "ExplanationsBox").IsChecked = true;
+            window.FindControl<ComboBox>("ThemeBox")!.SelectedItem = ColorTheme.Dark;
+            Assert.True(Palette.IsDark);
+            events.SelectedEvent = events.Events[0];
+            TakePicture(window, "80-dark");
+            PressKey(PhysicalKey.F1);
+            Press(help, "Legend: shapes, lines and colors");
+            window.Height = 1500;
+            TakePicture(window, "81-dark-legend");
+            PressKey(PhysicalKey.Escape);
+            (window.Width, window.Height) = (640, 600);
+            TakePicture(window, "82-narrow");
+            Assert.True(details.Bounds.Width <= 320 && graph.Bounds.Width >= 300);
+            (window.Width, window.Height) = (1200, 760);
+            window.FindControl<ComboBox>("ScaleBox")!.SelectedIndex = 2;
+            var button = window.FindControl<Button>("ViewButton")!;
+            button.Flyout!.ShowAt(button);
+            TakePicture(window, "83-scale-150");
+            button.Flyout.Hide();
+            window.FindControl<ComboBox>("ScaleBox")!.SelectedIndex = ViewOptions.Scales.Length - 1;
+            TakePicture(window, "84-scale-250");
+            Assert.True(graph.Bounds.Height > 30, $"The graph is only {graph.Bounds.Height} high.");
+            window.FindControl<ComboBox>("ScaleBox")!.SelectedIndex = 1;
+            window.UpdateLayout();
+            Click(window, graph.FindCommit(graph.Content!.State.Head.Target!.Value)!.Value);
+            await WaitUntilAsync(() => Name()!.Contains("Commit 2"));
+
+            // The arrangement is restored by the next window.
+            (window.Width, window.Height) = (1100, 720);
+            grid.ColumnDefinitions[2].Width = new GridLength(300);
+            window.UpdateLayout();
+            Click(window, new Point(graph.Bounds.Width - 5, 5));
+            var shares = (graph.Bounds.Height, events.Bounds.Height);
+            window.Close();
+
+            var next = new MainWindow(store);
+            next.Show();
+            await next.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(next).Contains("unreachable"));
+            next.UpdateLayout();
+            Assert.Equal((1100, 720), (next.Width, next.Height));
+            Assert.Equal(300, GetDetails(next).Bounds.Width);
+            Assert.Equal(shares.Item1, GetGraph(next).Bounds.Height, 3.0);
+            Assert.Equal(shares.Item2, next.FindControl<EventsView>("Events")!.Bounds.Height, 3.0);
+            Assert.True(Palette.IsDark);
+            next.FindControl<ComboBox>("ThemeBox")!.SelectedItem = ColorTheme.Light;
+            Assert.False(Palette.IsDark);
+            next.Close();
+        });
+    }
+
+    [Fact]
+    public async Task ExportsPictures()
+    {
+        using var repository = TestRepository.Create(GitExecutable.All[0]);
+        for (var i = 1; i <= 4; i++) repository.Commit($"Commit {i} <&>");
+        repository.Git("branch", "feature", "HEAD~1");
+        repository.Git("commit", "-q", "--amend", "-m", "Amended ü");
+        var target = Environment.GetEnvironmentVariable("GITVISUALIZER_TEST_PICTURES") is { Length: > 0 } pictures ? pictures : repository.BaseDirectory;
+        await RunAsync(async () =>
+        {
+            var window = new MainWindow { Width = 1000, Height = 700 };
+            window.Show();
+            GetGraph(window).PrefersReducedMotion = () => true;
+            await window.OpenAsync(repository.Root);
+            await WaitUntilAsync(() => GetStatus(window).Contains("5 commits, 1 unreachable"));
+            window.UpdateLayout();
+
+            foreach (var path in new[] { Path.Combine(repository.Root, "graph.png"), Path.Combine(repository.Root, ".git", "graph.svg") })
+            {
+                await window.ExportAsync(path);
+                Assert.Contains("never changes the opened repository", GetNotice(window));
+                Assert.False(File.Exists(path));
+            }
+            await window.ExportAsync(Path.Combine(repository.BaseDirectory, "missing", "graph.png"));
+            Assert.Contains("The picture was not saved", GetNotice(window));
+
+            var size = GetGraph(window).ExportSize;
+            var png = Path.Combine(target, "90-export.png");
+            await window.ExportAsync(png);
+            Assert.Equal("", GetNotice(window));
+            using (var bitmap = new Avalonia.Media.Imaging.Bitmap(png))
+                Assert.Equal(new PixelSize((int)Math.Ceiling(size.Width * 2), (int)Math.Ceiling(size.Height * 2)), bitmap.PixelSize);
+
+            var svg = Path.Combine(target, "91-export.svg");
+            await window.ExportAsync(svg);
+            var root = System.Xml.Linq.XDocument.Load(svg).Root!;
+            Assert.Equal("svg", root.Name.LocalName);
+            Assert.True(root.Descendants().Count() > 20);
+            Assert.DoesNotContain(root.Descendants(), element => element.Name.LocalName == "image");
             window.Close();
         });
     }

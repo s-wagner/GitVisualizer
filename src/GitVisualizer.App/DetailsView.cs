@@ -13,7 +13,6 @@ public sealed class DetailsView : UserControl
     private const int MaxCachedChanges = 100;
     private const int MaxMessageLength = 20_000;
 
-    private static readonly IBrush CaptionBrush = new SolidColorBrush(Color.Parse("#57606A"));
     private static readonly FontFamily HashFont = new("Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace");
 
     private readonly StackPanel _panel = new() { Margin = new Thickness(14, 10), Spacing = 10 };
@@ -34,6 +33,9 @@ public sealed class DetailsView : UserControl
     /// <summary>Raised if the user follows a link to another element.</summary>
     public event Action<Selection>? LinkClicked;
 
+    /// <summary>Raised with a term of the glossary.</summary>
+    public event Action<string>? TermClicked;
+
     public event Action<string>? CopyRequested;
 
     public void Show(GraphContent? content, RepositorySession? session)
@@ -52,27 +54,30 @@ public sealed class DetailsView : UserControl
             case CommitSelection { Id: var id }: AddCommit(content.State.Commits[id]); break;
             case RefSelection selection: AddRef(selection.Find(content.State)!); break;
             case HeadSelection selection: AddHead(selection, selection.Find(content.State)!); break;
-            default: Add(CreateText(content is null ? "No repository is open." : "Select a commit or a ref to see its details.", isPale: true)); break;
+            default: Add(CreateText(content is null ? "No repository is open." : "Select a commit, a ref or an event to see its details.", isPale: true)); break;
         }
         _scroll.Offset = offset;
     }
 
     /// <summary>All visible texts, one per line.</summary>
-    internal string AllText => string.Join('\n', GetTexts(_panel));
+    internal string AllText => string.Join('\n', VisualTexts.Get(_panel));
 
     /// <summary>Follows the first link with the given text.</summary>
     internal void FollowLink(string text) =>
-        LinkClicked?.Invoke((Selection)GetControls(_panel).OfType<Button>().First(button => button.Tag is Selection && GetTexts(button).Contains(text)).Tag!);
+        LinkClicked?.Invoke((Selection)VisualTexts.GetControls(_panel).OfType<Button>().First(button => button.Tag is Selection && VisualTexts.Get(button).Contains(text)).Tag!);
 
-    private static IEnumerable<Control> GetControls(Control control) => control switch
+    /// <summary>Explains the selected element directly below its title.</summary>
+    private void AddExplanation(string text)
     {
-        Panel panel => panel.Children.SelectMany(GetControls),
-        ContentControl { Content: Control content } => GetControls(content).Prepend(control),
-        _ => [control]
-    };
-
-    private static IEnumerable<string> GetTexts(Control control) =>
-        GetControls(control).Select(child => child is TextBlock text ? text.Text : (child as ContentControl)?.Content as string).OfType<string>();
+        if (!_content!.View.ShowExplanations) return;
+        var panel = new StackPanel { Spacing = 4, Children = { new TextBlock { Text = "What is this?", FontWeight = FontWeight.SemiBold } } };
+        foreach (var paragraph in text.Split('\n')) panel.Children.Add(new RichText(paragraph, term => TermClicked?.Invoke(term)));
+        Add(new Border
+        {
+            Background = Palette.Panel, BorderBrush = Palette.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(10, 8), Child = panel
+        });
+    }
 
     private void AddCommit(Commit commit)
     {
@@ -81,6 +86,7 @@ public sealed class DetailsView : UserControl
         AddTitle(stash >= 0 ? $"Stash entry {stash}" : $"Commit {commit.Id.ToShortString()}");
         if (state.UnreachableCommits.Contains(commit.Id))
             Add(CreateText("Unreachable: no ref leads to this commit any more. It exists until Git removes it.", isPale: true));
+        AddExplanation(Explanations.Explain(commit, state));
         if (_content.LostCommit is { } lost) AddLostCommit(lost);
         AddHash("Hash", commit.Id);
 
@@ -182,7 +188,7 @@ public sealed class DetailsView : UserControl
         foreach (var file in changes.Files.Take(MaxFiles))
         {
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("68,*") };
-            row.Children.Add(new TextBlock { Text = file.Kind.ToString().ToLowerInvariant(), Foreground = CaptionBrush, FontSize = 12 });
+            row.Children.Add(new TextBlock { Text = file.Kind.ToString().ToLowerInvariant(), Foreground = Palette.PaleText, FontSize = 12 });
             var name = CreateText(Clean(file.OldPath is null ? file.Path : $"{file.OldPath} → {file.Path}"));
             Grid.SetColumn(name, 1);
             row.Children.Add(name);
@@ -197,6 +203,7 @@ public sealed class DetailsView : UserControl
     private void AddRef(Ref r)
     {
         AddTitle(Describe(r));
+        AddExplanation(Explanations.Explain(r, _content!.State));
         AddField("Full name", CreateText(r.Name), CreateCopyButton("Copy name", r.ShortName));
         if (r.SymbolicTarget is { } name)
             AddField("Points to the ref", _content!.State.Refs.Any(other => other.Name == name) ? CreateLink(name, new RefSelection(name)) : CreateText(name));
@@ -252,6 +259,7 @@ public sealed class DetailsView : UserControl
     private void AddHead(HeadSelection selection, Head head)
     {
         AddTitle(selection.Worktree is null ? "HEAD" : $"HEAD of worktree {selection.Worktree}");
+        AddExplanation(Explanations.Explain(selection, head));
         if (selection.Worktree is not null) Add(CreateText("Every worktree of a repository has its own HEAD.", isPale: true));
         if (head.Branch is { } branch)
         {
@@ -276,7 +284,7 @@ public sealed class DetailsView : UserControl
     private static StackPanel CreateField(string caption, params Control[] values)
     {
         var panel = new StackPanel { Spacing = 2 };
-        panel.Children.Add(new TextBlock { Text = caption, Foreground = CaptionBrush, FontSize = 12 });
+        panel.Children.Add(new TextBlock { Text = caption, Foreground = Palette.PaleText, FontSize = 12 });
         panel.Children.AddRange(values);
         return panel;
     }
@@ -291,7 +299,7 @@ public sealed class DetailsView : UserControl
     private static SelectableTextBlock CreateText(string text, bool isPale = false)
     {
         var block = new SelectableTextBlock { Text = Clean(text), TextWrapping = TextWrapping.Wrap };
-        if (isPale) block.Foreground = CaptionBrush;
+        if (isPale) block.Foreground = Palette.PaleText;
         return block;
     }
 
@@ -315,7 +323,7 @@ public sealed class DetailsView : UserControl
         var button = new Button
         {
             Content = new TextBlock { Text = Clean(text), TextWrapping = TextWrapping.Wrap, TextDecorations = TextDecorations.Underline },
-            Foreground = new SolidColorBrush(Color.Parse("#0550AE")),
+            Foreground = Palette.Accent,
             Background = Brushes.Transparent,
             Padding = new Thickness(0, 1),
             Tag = target

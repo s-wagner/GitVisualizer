@@ -16,13 +16,16 @@ public sealed class SettingsTests : IDisposable
         var settings = new AppSettings
         {
             RecentRepositories = ["/a/ümläut", "/b"],
-            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEvents = false, ShowIndex = false, ShowUnchanged = true, ShowEmail = true, Animation = AnimationSpeed.Slow, HiddenRefs = [RefKind.Tag, RefKind.Other] }
+            View = new ViewOptions { IsHorizontal = true, CollapseSections = true, ShowUnreachable = false, ShowDetails = false, ShowEvents = false, ShowIndex = false, ShowUnchanged = true, ShowEmail = true, Animation = AnimationSpeed.Slow, HiddenRefs = [RefKind.Tag, RefKind.Other],
+                ShowExplanations = false, IsTopmost = true, Theme = ColorTheme.Dark, Scale = 150 },
+            Window = new WindowLayout(900, 650, true, 280, 0.5, 0.125)
         };
         Assert.Null(new SettingsStore(StoreDirectory).Save(settings));
         var loaded = new SettingsStore(StoreDirectory).Load();
         Assert.Equal(settings.RecentRepositories, loaded.RecentRepositories);
         Assert.Equal(settings.View.HiddenRefs.Order(), loaded.View.HiddenRefs.Order());
         Assert.Equal(settings.View with { HiddenRefs = loaded.View.HiddenRefs }, loaded.View);
+        Assert.Equal(settings.Window, loaded.Window);
         Assert.Single(Directory.GetFiles(StoreDirectory));
     }
 
@@ -35,6 +38,8 @@ public sealed class SettingsTests : IDisposable
     [InlineData("{\"recentRepositories\": 5, \"view\": \"text\"}")]
     [InlineData("{\"view\": {\"animation\": \"1\"}}")]
     [InlineData("{\"view\": {\"animation\": 1}}")]
+    [InlineData("{\"view\": {\"scale\": 110, \"theme\": \"Blue\"}, \"window\": {\"width\": -5, \"height\": \"700\", \"detailsWidth\": 1e300, \"filesShare\": 0, \"eventsShare\": null}}")]
+    [InlineData("{\"view\": {\"scale\": 1000, \"theme\": 2}, \"window\": []}")]
     [InlineData("{\"recentRepositories\": [1, null, \"\", {}], \"view\": {\"showUnreachable\": \"no\", \"hiddenRefs\": [\"Unknown\", 3, \"1\"]}}")]
     public void InvalidValuesAreReplaced(string content)
     {
@@ -45,6 +50,8 @@ public sealed class SettingsTests : IDisposable
         Assert.Empty(settings.View.HiddenRefs);
         Assert.Equal(AnimationSpeed.Normal, settings.View.Animation);
         Assert.True(settings.View.ShowUnreachable);
+        Assert.Equal((100, ColorTheme.System), (settings.View.Scale, settings.View.Theme));
+        Assert.Equal(new WindowLayout(), settings.Window);
     }
 
     [Fact]

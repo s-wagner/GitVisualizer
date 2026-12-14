@@ -11,13 +11,11 @@ namespace GitVisualizer.App;
 /// <summary>Lists the observed changes, the newest first.</summary>
 public sealed class EventsView : UserControl
 {
-    private static readonly IBrush PaleBrush = new SolidColorBrush(Color.Parse("#57606A"));
-
-    private readonly ListBox _list = new() { SelectionMode = SelectionMode.Single | SelectionMode.Toggle, Background = Brushes.White };
+    private readonly ListBox _list = new() { SelectionMode = SelectionMode.Single | SelectionMode.Toggle, Background = Palette.Background };
     private readonly TextBlock _hint = new()
     {
         Text = "No changes yet. Run a Git command in this repository and its effect appears here.",
-        Foreground = PaleBrush, Margin = new Thickness(14, 8), TextWrapping = TextWrapping.Wrap
+        Foreground = Palette.PaleText, Margin = new Thickness(14, 8), TextWrapping = TextWrapping.Wrap
     };
     private ImmutableArray<RepositoryEvent> _events = [];
     private bool _isUpdating;
@@ -25,10 +23,7 @@ public sealed class EventsView : UserControl
     public EventsView()
     {
         _list.ItemTemplate = new FuncDataTemplate<RepositoryEvent>((item, _) => item is null ? null : CreateRow(item));
-        _list.Styles.Add(new Avalonia.Styling.Style(x => Avalonia.Styling.Selectors.OfType<ListBoxItem>(x))
-        {
-            Setters = { new Avalonia.Styling.Setter(PaddingProperty, new Thickness(14, 3)), new Avalonia.Styling.Setter(MinHeightProperty, 0.0) }
-        });
+        ListStyles.Apply(_list, new Thickness(14, 3));
         _list.SelectionChanged += (_, _) => { if (!_isUpdating) SelectedEventChanged?.Invoke(SelectedEvent); };
         Content = new Panel { Children = { _list, _hint } };
     }
@@ -63,7 +58,7 @@ public sealed class EventsView : UserControl
     {
         var time = new TextBlock
         {
-            Text = item.When.ToString("HH:mm:ss", CultureInfo.InvariantCulture), Foreground = PaleBrush, Margin = new Thickness(0, 0, 12, 0)
+            Text = item.When.ToString("HH:mm:ss", CultureInfo.InvariantCulture), Foreground = Palette.PaleText, Margin = new Thickness(0, 0, 12, 0)
         };
         DockPanel.SetDock(time, Dock.Left);
         return new DockPanel { Children = { time, new TextBlock { Text = DetailsView.Clean(item.Text), TextWrapping = TextWrapping.Wrap } } };

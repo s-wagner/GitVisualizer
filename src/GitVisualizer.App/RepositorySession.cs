@@ -79,6 +79,9 @@ public sealed class RepositorySession : IAsyncDisposable
 
     public string RootDirectory => _reader.RootDirectory;
 
+    /// <summary>All directories that belong to the repository.</summary>
+    public ImmutableArray<string> Directories => [_reader.RootDirectory, .. _reader.WatchedDirectories];
+
     /// <summary>False if changes are only found by checking regularly.</summary>
     public bool ReceivesEvents => _monitor.ReceivesEvents;
 

@@ -9,9 +9,8 @@ namespace GitVisualizer.App;
 /// <param name="showTexts">False if they would be too small to be read.</param>
 internal sealed class GraphPainter(Rect visible, bool showTexts)
 {
-    private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.Parse("#DDEBFF"));
-    private static readonly IPen SelectedLabelPen = new Pen(new SolidColorBrush(Color.Parse("#0550AE")), 3);
-    private static readonly IPen MarkPen = new Pen(new SolidColorBrush(Color.Parse("#E36209")), 3);
+    private static readonly IPen SelectedLabelPen = new Pen(Palette.Accent, 3);
+    private static readonly IPen MarkPen = new Pen(Palette.Mark, 3);
 
     /// <summary>Painter for a scene that is displayed at another position.</summary>
     public GraphPainter Moved(Vector shift) => new(visible.Translate(-shift), showTexts);
@@ -30,7 +29,7 @@ internal sealed class GraphPainter(Rect visible, bool showTexts)
     }
 
     public void DrawSelection(DrawingContext context, GraphScene scene, GraphScene.Node node) =>
-        context.DrawRectangle(SelectionBrush, null, new RoundedRect(scene.GetCell(node.Center), 6));
+        context.DrawRectangle(Palette.Selection, null, new RoundedRect(scene.GetCell(node.Center), 6));
 
     public void DrawLine(DrawingContext context, GraphScene.Line line)
     {
@@ -46,7 +45,15 @@ internal sealed class GraphPainter(Rect visible, bool showTexts)
 
     public void DrawBox(DrawingContext context, GraphScene.Box box)
     {
-        if (IsVisible(box.Bounds)) context.DrawRectangle(box.Fill, box.Pen, new RoundedRect(box.Bounds, box.Radius));
+        if (IsVisible(box.Bounds)) DrawShape(context, box.Fill, box.Pen, box.Bounds, box.Radius);
+    }
+
+    /// <summary>The export as SVG only supports dashed lines if they belong to a geometry.</summary>
+    private static void DrawShape(DrawingContext context, IBrush? fill, IPen? pen, Rect bounds, double radius)
+    {
+        radius = Math.Min(radius, Math.Min(bounds.Width, bounds.Height) / 2);
+        if (pen?.DashStyle is null) context.DrawRectangle(fill, pen, new RoundedRect(bounds, radius));
+        else context.DrawGeometry(fill, pen, new RectangleGeometry(bounds, radius, radius));
     }
 
     public void DrawLabel(DrawingContext context, GraphScene.Label label)
@@ -59,7 +66,7 @@ internal sealed class GraphPainter(Rect visible, bool showTexts)
     {
         if (!showTexts) return;
         if (label.Style is { } style)
-            context.DrawRectangle(style.Fill, label.IsSelected ? SelectedLabelPen : style.Border, new RoundedRect(label.Bounds, style.Radius));
+            DrawShape(context, style.Fill, label.IsSelected ? SelectedLabelPen : style.Border, label.Bounds, style.Radius);
         context.DrawText(label.Text, label.Position);
     }
 
@@ -86,15 +93,15 @@ internal sealed class GraphPainter(Rect visible, bool showTexts)
         switch (node.Commit.Kind)
         {
             case CommitNodeKind.Stash:
-                context.DrawRectangle(node.Fill, node.Pen, square);
+                DrawShape(context, node.Fill, node.Pen, square, 0);
                 break;
             case CommitNodeKind.Section:
-                context.DrawRectangle(Brushes.White, new Pen(GraphScene.TextBrush, 1.2), new RoundedRect(square, radius));
+                context.DrawRectangle(Palette.Background, new Pen(Palette.Text, 1.2), new RoundedRect(square, radius));
                 foreach (var offset in new[] { -3.5, 0, 3.5 })
-                    context.DrawEllipse(GraphScene.TextBrush, null, node.Center + new Vector(0, offset), 1.2, 1.2);
+                    context.DrawEllipse(Palette.Text, null, node.Center + new Vector(0, offset), 1.2, 1.2);
                 break;
             default:
-                context.DrawEllipse(node.Fill, node.Pen, node.Center, radius, radius);
+                DrawShape(context, node.Fill, node.Pen, square, radius);
                 break;
         }
     }
